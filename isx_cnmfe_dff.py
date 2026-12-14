@@ -14,8 +14,14 @@ DF/F, e.g. "<rec>_video-PP-BP-MC-DFF.isxd", and only cell finding is needed:
                   (cells on the field of view), <name>_cnmfe-params.json
                   (duplicate ROIs rejected as in isx_batch_process.py)
 
-<name> is the input file name without .isxd. Outputs go next to each input unless -o is
-given (then into the same day/mouse subfolders under that folder).
+<name> is the input file name without .isxd, with the mouse ID in front: the m + digits
+that occurs most often in the names of the other files in the movie's folder (e.g. m946
+from "2026-11-27-m946_Baseline_t45L.mat"), so "2026-12-03-14-18-21_video-PP-BP-MC-DFF"
+gives "m946_2026-12-03-14-18-21_video-PP-BP-MC-DFF_cnmfe_cellmap-fov.tif". Nothing is added
+if the movie name already contains a mouse ID, or if no single ID is found (a warning says
+so). A warning also flags an ID that differs from the folder name. Exports saved earlier
+without the ID are renamed when the movie is run. Outputs go next to each input unless -o
+is given (then into the same day/mouse subfolders under that folder).
 
 Folder layout: a folder argument is searched for DFF movies in itself and in every subfolder
 whose name is a mouse ID (m + digits, e.g. m945; change with --mouse-pattern), at any depth:
@@ -75,6 +81,7 @@ CELLMAP_BACKGROUND = "standard_deviation"
 # ========================================================================
 
 import argparse
+import functools
 import glob
 import json
 import logging
@@ -193,10 +200,78 @@ def out_dir_for(movie, base, out_root):
     return os.path.normpath(os.path.join(out_root, rel))
 
 
-def export_paths(movie, out_dir):
+MOUSE_ID = re.compile(r"(?<![A-Za-z0-9])([mM]\d+)(?!\d)")  # m945 in "2026-11-27-m945_Baseline"
+# Files this script writes, after <name>; renamed when <name> gains the mouse ID.
+OUTPUT_SUFFIXES = ("_cnmfe_celltrace.csv", "_cnmfe_celltrace-props.csv", "_cnmfe_cellmap.tif",
+                   "_cnmfe_cellmap-fov.tif", "_cnmfe-params.json", "-CNMFE.isxd", "-CNMFE-ED.isxd")
+
+
+@functools.lru_cache(maxsize=None)
+def mouse_id(folder):
+    """The mouse ID (m + digits) that occurs most often in the names of the files in folder,
+    e.g. m946 from "2026-11-27-m946_Baseline_t45L.mat"; None if there is none or a tie.
+    This script's own outputs are not counted."""
+    counts = {}
+    for f in os.listdir(folder):
+        if f.startswith(".") or "_cnmfe" in f or not os.path.isfile(os.path.join(folder, f)):
+            continue
+        for t in set(x.lower() for x in MOUSE_ID.findall(f)):
+            counts[t] = counts.get(t, 0) + 1
+    if not counts:
+        log.warning("No mouse ID (m + digits) in the file names in %s; outputs keep the "
+                    "movie name", folder)
+        return None
+    ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+        log.warning("Mouse ID unclear in %s (%s); outputs keep the movie name", folder,
+                    ", ".join(f"{k} x{v}" for k, v in ranked))
+        return None
+    mid = ranked[0][0]
+    if MOUSE_ID.fullmatch(os.path.basename(folder)) and os.path.basename(folder).lower() != mid:
+        log.warning("Mouse ID %s from the file names differs from the folder name %s (%s)",
+                    mid, os.path.basename(folder), folder)
+    return mid
+
+
+def output_name(movie):
+    """Name the outputs start with: the movie name, with the mouse ID from the other files
+    in its folder in front unless the movie name already contains a mouse ID."""
     name = os.path.splitext(os.path.basename(movie))[0]
+    if MOUSE_ID.search(name):
+        return name
+    mid = mouse_id(os.path.dirname(os.path.abspath(movie)))
+    return f"{mid}_{name}" if mid else name
+
+
+def rename_old_outputs(movie, out_dir, dry_run=False):
+    """Outputs saved before the mouse ID was added to the name: rename them to the new name,
+    so each folder keeps one set (the MATLAB scripts expect one). Returns the renames."""
+    old = os.path.splitext(os.path.basename(movie))[0]
+    new = output_name(movie)
+    done = []
+    if new == old:
+        return done
+    for suf in OUTPUT_SUFFIXES:
+        src, dst = os.path.join(out_dir, old + suf), os.path.join(out_dir, new + suf)
+        if os.path.exists(src) and not os.path.exists(dst):
+            if not dry_run:
+                os.replace(src, dst)
+            done.append((os.path.basename(src), os.path.basename(dst)))
+    return done
+
+
+def export_paths(movie, out_dir):
+    name = output_name(movie)
     return [os.path.join(out_dir, f"{name}{s}")
             for s in ("_cnmfe_celltrace.csv", "_cnmfe_celltrace-props.csv", "_cnmfe_cellmap.tif")]
+
+
+def exports_exist(movie, out_dir):
+    """Exports under the new name, or under the old name (they get renamed when run)."""
+    if all(os.path.exists(x) for x in export_paths(movie, out_dir)):
+        return True
+    old = os.path.splitext(os.path.basename(movie))[0]
+    return all(os.path.exists(os.path.join(out_dir, old + s)) for s in OUTPUT_SUFFIXES[:3])
 
 
 def projection(movie, work, stat):
@@ -218,8 +293,10 @@ def projection(movie, work, stat):
 
 def process(movie, out_dir, P, a):
     """Returns a short status for the summary."""
-    name = os.path.splitext(os.path.basename(movie))[0]
+    name = output_name(movie)
     os.makedirs(out_dir, exist_ok=True)
+    for src, dst in rename_old_outputs(movie, out_dir):
+        log.info("  renamed %s -> %s", src, dst)
     traces, props, cellmap = export_paths(movie, out_dir)
     if not a.overwrite and all(os.path.exists(p) for p in (traces, props, cellmap)):
         log.info("%s: exports exist, skipped (use --overwrite to redo)", name)
@@ -576,12 +653,21 @@ def run(a, P, ui=None):
     rows = []
     for f, base in movies:
         out = out_dir_for(f, base, a.out_dir)
-        done = all(os.path.exists(x) for x in export_paths(f, out))
+        done = exports_exist(f, out)
         tag = "  [exports exist]" if done else ""
+        name = output_name(f)
+        folder = os.path.basename(os.path.dirname(f))
+        mid = MOUSE_ID.search(name)
+        if not mid:
+            tag += "  [no mouse ID in file names]"
+        elif MOUSE_ID.fullmatch(folder) and mid.group(1).lower() != folder.lower():
+            tag += f"  [files say {mid.group(1)}]"
         log.info("  %s%s", label(f, base), tag)
         rows.append(folder_label(os.path.dirname(f), base) + tag)
         if a.dry_run:
-            log.info("      -> %s", out)
+            log.info("      -> %s", os.path.join(out, name + "_cnmfe_..."))
+            for src, dst in rename_old_outputs(f, out, dry_run=True):
+                log.info("      would rename %s -> %s", src, dst)
     if missing_lines:
         log.info("%d folder(s) without a DFF file, skipped:", len(missing_lines))
         for x in missing_lines:

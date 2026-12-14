@@ -193,7 +193,15 @@ detection, auto accept/reject, and the same exports as the pipeline, with
 set `<name>-CNMFE.isxd` and events `<name>-CNMFE-ED.isxd`; duplicate ROIs
 rejected), written next to each movie unless `-o` is given. The MATLAB scripts
 still find them, since they match on the endings.
-`<name>` is the movie's file name. A folder argument takes the `*.isxd` files
+`<name>` is the movie's file name with the mouse ID in front: the `m` + digits
+that occurs most often in the names of the other files in the movie's folder
+(e.g. `m946` from `2026-12-03-m946_Baseline_t45L.mat`), giving
+`m946_2026-12-03-14-18-21_video-PP-BP-MC-DFF_cnmfe_cellmap-fov.tif`. Nothing is
+added if the movie name already contains a mouse ID (`m945_2026-…`) or no single
+ID is found (a warning says so). An ID that differs from the folder name is
+flagged in the log and the settings form (`[files say m950]`). Exports saved
+earlier without the ID are renamed when the movie is run, so each folder keeps
+one set. A folder argument takes the `*.isxd` files
 with `DFF` in the name from the folder itself and from every mouse subfolder
 (name `m` + digits, e.g. `m945`) at any depth, so a whole experiment can be
 run at once:
