@@ -188,9 +188,12 @@ experiment/
     day 2/  m945/ <rec>-DFF.isxd
 ```
 
-Mouse folders without a DFF movie are reported; other subfolders are ignored
-(`--recursive` searches all of them, `--mouse-pattern` changes the folder-name
-rule). `--dry-run` lists the movies and output folders without running. With
+The folder can be a single mouse folder, a day folder, an experiment folder
+holding several days, or any level above. Mouse folders without a DFF movie are
+reported in the console, in the settings form and in the final message box, and
+skipped; the other movies still run. `-PCA-ICA.isxd` cell sets are not taken as
+movies. Other subfolders are ignored (`--recursive` searches all of them,
+`--mouse-pattern` changes the folder-name rule). `--dry-run` lists the movies and output folders without running. With
 `-o`, the day/mouse subfolders are recreated under that folder. Movies that
 already have exports are skipped unless `--overwrite`, so an interrupted run
 can be restarted; a movie that fails is reported in the summary at the end and

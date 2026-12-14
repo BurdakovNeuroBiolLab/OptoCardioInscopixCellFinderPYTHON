@@ -25,7 +25,12 @@ whose name is a mouse ID (m + digits, e.g. m945; change with --mouse-pattern), a
                 m945/ ...-DFF.isxd
         day 2/  m945/ ...-DFF.isxd
 
-Mouse folders without a DFF movie are reported. --dry-run lists what would be processed. CNMFe parameters default to the Params defaults in isx_batch_process.py, which were
+The folder can be a mouse folder, a day folder, an experiment folder holding several days,
+or any level above. Mouse folders without a DFF movie are reported (console, settings form
+and the final message box) and skipped; the other movies still run, and a movie that fails
+does not stop the rest. --dry-run lists what would be processed.
+
+CNMFe parameters default to the Params defaults in isx_batch_process.py, which were
 tuned on the lab's nVista3 DF/F movies at spatial binning 2 (cell diameter 11, min corr 0.8,
 min PNR 5). If you change --spatial-ds, scale --cell-diameter with it (about 22 at 1).
 
@@ -41,6 +46,7 @@ Examples
   python isx_cnmfe_dff.py "D:/experiment" --dry-run     # list day/mouse movies found
   python isx_cnmfe_dff.py "D:/experiment"               # run them all
   python isx_cnmfe_dff.py "D:/experiment/day 1"         # one day only
+  python isx_cnmfe_dff.py "D:/experiment/day 1/m945"    # one mouse only
   python isx_cnmfe_dff.py testData
   python isx_cnmfe_dff.py rec1-DFF.isxd rec2-DFF.isxd -o cnmfe_out
   python isx_cnmfe_dff.py testData --min-pnr 6          # stricter cell set
@@ -111,7 +117,7 @@ import isxd_numpy  # noqa: E402  (cell map writer)
 import cell_quality  # noqa: E402  (duplicate ROI rejection)
 
 log = logging.getLogger("isx_cnmfe_dff")
-OWN_SUFFIXES = ("-CNMFE.isxd", "-ED.isxd", "-BIN.isxd")
+OWN_SUFFIXES = ("-CNMFE.isxd", "-ED.isxd", "-BIN.isxd", "-PCA-ICA.isxd")  # outputs / cell sets
 
 
 def is_dff_movie(path):
@@ -131,16 +137,23 @@ def collect_inputs(paths, recursive, mouse_regex):
     A file is taken as given. For a folder, the DF/F movies (*.isxd with DFF in the name)
     are taken from the folder itself and from every subfolder, at any depth, whose name
     matches mouse_regex (default m<digits>, e.g. "day 1/m945"). With --recursive, every
-    subfolder is searched. Mouse folders without a DF/F movie are reported.
+    subfolder is searched. So the folder can be a mouse folder, a day folder, an experiment
+    folder (several days) or any level above.
 
-    Returns (movie, base folder) pairs, sorted; the base folder is the folder argument the
-    movie was found under (the movie's own folder for file arguments). With -o, outputs go
-    to the movie's folder relative to its base, so "day 1/m945" keeps its own exports."""
-    found = {}
+    Returns (movies, missing). movies: (movie, base folder) pairs, sorted; the base folder is
+    the folder argument the movie was found under (the movie's own folder for file
+    arguments). With -o, outputs go to the movie's folder relative to its base, so
+    "day 1/m945" keeps its own exports. missing: (folder, base folder) pairs for the mouse
+    folders (including a mouse folder given as the argument) without a DF/F movie; they are
+    reported and skipped."""
+    found, missing = {}, []
     for p in paths:
         if os.path.isdir(p):
             base = os.path.abspath(p)
             movies = dff_in(p)
+            if not movies and mouse_regex.fullmatch(os.path.basename(base)):
+                log.warning("No DFF .isxd file in %s", p)
+                missing.append((base, base))
             for root, dirs, _ in os.walk(p):
                 dirs[:] = sorted(d for d in dirs if not d.endswith("_cnmfe_tmp"))
                 for d in dirs:
@@ -149,6 +162,7 @@ def collect_inputs(paths, recursive, mouse_regex):
                         sub_movies = dff_in(sub)
                         if not sub_movies and mouse_regex.fullmatch(d):
                             log.warning("No DFF .isxd file in %s", sub)
+                            missing.append((os.path.abspath(sub), base))
                         movies += sub_movies
             for f in movies:
                 found.setdefault(os.path.abspath(f), base)
@@ -168,7 +182,7 @@ def collect_inputs(paths, recursive, mouse_regex):
         if len(fs) > 1:
             log.warning("%d DFF movies in %s; each gets its own exports, but the MATLAB "
                         "scripts expect one per folder", len(fs), d)
-    return sorted(found.items())
+    return sorted(found.items()), sorted(missing)
 
 
 def out_dir_for(movie, base, out_root):
@@ -323,6 +337,10 @@ class Dialogs:
         box.insert("1.0", movies_text)
         box.configure(state="disabled")
         box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 10))
+        if movies_text.count("\n") >= 8:
+            bar = ttk.Scrollbar(frm, orient="vertical", command=box.yview)
+            bar.grid(row=1, column=3, sticky="ns", pady=(4, 10))
+            box.configure(yscrollcommand=bar.set)
         widgets = {}
         for r, (key, label, kind, value, hint) in enumerate(fields, start=2):
             ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
@@ -392,6 +410,14 @@ class Dialogs:
 
     def close(self):
         self.root.destroy()
+
+
+NO_DFF = "  [no DFF file - skipped]"
+
+
+def natural_key(text):
+    """Sort "d9" before "d10" and "m945" before "m1001"."""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", text)]
 
 
 def short_list(lines, n=25):
@@ -502,7 +528,10 @@ def ask_settings(ui, a, P, movies, lines):
         ("overwrite", "Overwrite existing exports", "bool", a.overwrite,
          "redo movies marked [exports exist]"),
     ]
-    v = ui.edit_settings(f"Run CNMFe on {len(movies)} DFF movie(s):", "\n".join(lines), fields)
+    skipped = sum(NO_DFF in x for x in lines)
+    header = f"Run CNMFe on {len(movies)} DFF movie(s)" + (
+        f"; {skipped} folder(s) without a DFF file are skipped:" if skipped else ":")
+    v = ui.edit_settings(header, "\n".join(lines), fields)
     if v is None:
         return False
     if v["spatial_ds"] < 1 or v["cell_diameter"] < 1 or v["num_threads"] < 1:
@@ -527,29 +556,42 @@ def run(a, P, ui=None):
         sys.exit(msg)
 
     mouse_regex = re.compile(a.mouse_pattern, re.IGNORECASE)
-    movies = collect_inputs(a.inputs, a.recursive, mouse_regex)
+    movies, missing = collect_inputs(a.inputs, a.recursive, mouse_regex)
+
+    def folder_label(folder, base):
+        return os.path.relpath(folder, os.path.dirname(base))
+
+    def label(movie, base):
+        return os.path.join(folder_label(os.path.dirname(movie), base), os.path.basename(movie))
+
+    missing_lines = [folder_label(d, base) + NO_DFF for d, base in missing]
     if not movies:
         stop("No DF/F .isxd files found in\n" + "\n".join(a.inputs) + "\n\n(looked for *.isxd "
              f"files with DFF in the name, in the folder and its subfolders matching "
-             f"'{a.mouse_pattern}', e.g. m945).")
-
-    def label(movie, base):
-        rel = os.path.relpath(os.path.dirname(movie), os.path.dirname(base))
-        return os.path.join(rel, os.path.basename(movie))
+             f"'{a.mouse_pattern}', e.g. m945)."
+             + ("\n\nMouse folders without a DFF file:\n" + short_list(missing_lines)
+                if missing_lines else ""))
 
     log.info("%d movie(s):", len(movies))
-    lines = []
+    rows = []
     for f, base in movies:
         out = out_dir_for(f, base, a.out_dir)
         done = all(os.path.exists(x) for x in export_paths(f, out))
         tag = "  [exports exist]" if done else ""
         log.info("  %s%s", label(f, base), tag)
-        lines.append(os.path.relpath(os.path.dirname(f), os.path.dirname(base)) + tag)
+        rows.append(folder_label(os.path.dirname(f), base) + tag)
         if a.dry_run:
             log.info("      -> %s", out)
+    if missing_lines:
+        log.info("%d folder(s) without a DFF file, skipped:", len(missing_lines))
+        for x in missing_lines:
+            log.info("  %s", x)
+    # One list in folder order, so each day reads together.
+    lines = sorted(rows + missing_lines, key=lambda x: natural_key(x.split("  [")[0]))
     if a.dry_run:
         if ui:
-            ui.info(f"{len(movies)} DFF movie(s) found:\n\n" + short_list(lines))
+            ui.info(f"{len(movies)} DFF movie(s) found, {len(missing_lines)} folder(s) "
+                    "without a DFF file:\n\n" + short_list(lines))
         return
     if ui and not ask_settings(ui, a, P, movies, lines):
         log.info("Cancelled.")
@@ -568,13 +610,16 @@ def run(a, P, ui=None):
             log.exception("%s failed: %s", os.path.basename(f), e)
             s = "FAILED: " + " ".join(str(e).split())
         status.append((label(f, base), s))
+    summary = status + [(x[:-len(NO_DFF)], "skipped: no DFF file") for x in missing_lines]
+    summary.sort(key=lambda t: natural_key(t[0]))
     log.info("Summary:")
-    for lab, s in status:
+    for lab, s in summary:
         log.info("  %-60s %s", lab, s)
     failed = [lab for lab, s in status if s.startswith("FAILED")]
     if ui:
         ui.info("Finished.\n\n" + short_list(
-            [f"{os.path.dirname(lab)}: {s[:120]}" for lab, s in status]), error=bool(failed))
+            [f"{lab if s.startswith('skipped: no DFF') else os.path.dirname(lab)}: {s[:120]}"
+             for lab, s in summary]), error=bool(failed))
     if failed:
         sys.exit(f"{len(failed)} movie(s) failed: " + ", ".join(failed))
 
