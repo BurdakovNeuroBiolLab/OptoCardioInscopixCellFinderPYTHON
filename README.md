@@ -95,9 +95,18 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
   time axis, laser trains shaded keep (green) / misfire (orange) / reject
   (red), as in the MATLAB cell selector. They come from
   `<name>_celltrace_hekaAligned.mat`, written next to the traces by
-  `A_Parent_Align_Heka_Pupil_Inscopix.m` in
+  `A_Parent_Align_Heka_Pupil_Inscopix` (`.m` or `.py`) in
   [OptoCardioInscopixAnalysisExtractCellsAndHeartRate](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRate),
   and need SciPy. Without that file a one-line hint is shown instead.
+- Merge with pupil and heart rate: when the viewer opens a folder that holds
+  the HEKA export (`*L.mat`) and the pupil file (`*zoompup*.csv`), it asks
+  whether to add the merge (or redo it, if `_hekaAligned.mat` already
+  exists). Yes runs `A_Parent_Align_Heka_Pupil_Inscopix.py` on that folder and
+  reloads the panels when it has saved. The script is looked for in
+  `../OptoCardioInscopixAnalysisExtractCellsAndHeartRate` (clone that
+  repository next to this one) or at `ALIGN_SCRIPT` in `isx_viewer.py`, and
+  needs SciPy and matplotlib. "Merge pupil / HR…" asks again at any time;
+  `--no-merge-prompt` (or `ASK_MERGE = False`) skips the question at the start.
 - "Hide rejected cells" hides rejected traces and outlines, except cells you
   selected. "Reject duplicates" (on by default) rejects duplicate ROIs, marked
   "dup" (see below).

@@ -13,8 +13,15 @@ or exported from IDPS:
     <name>_cellmap-fov.tif        optional: the cells on the field of view
                                   (isx_cnmfe_dff.py), shown with "FOV" above the map
     <name>_celltrace_hekaAligned.mat  optional: pupil, running, heart rate and laser per
-                                  frame from the MATLAB A_Parent_Align_Heka_Pupil_Inscopix.m,
+                                  frame from A_Parent_Align_Heka_Pupil_Inscopix (.m or .py),
                                   shown under the traces (needs SciPy)
+
+When a folder opens and it holds the HEKA export (*L.mat) and the DeepLabCut pupil file
+(*zoompup*.csv), a dialog asks whether to add (or redo) the merge with the pupil and
+heart-rate data: Yes runs A_Parent_Align_Heka_Pupil_Inscopix.py (from
+OptoCardioInscopixAnalysisExtractCellsAndHeartRate, next to this repository, or
+ALIGN_SCRIPT) on that folder and reloads. "Merge pupil / HR…" does the same at any time.
+    python isx_viewer.py [folder] --no-merge-prompt     (no dialog at the start)
 If the folder holds several result sets, those with "cnmfe" in the name (e.g.
 <name>_cnmfe_celltrace.csv from isx_cnmfe_dff.py) are listed first and the first one is
 opened; then the most recently processed (PREFER_PATTERN).
@@ -70,6 +77,28 @@ BEHAVIOUR_PANELS = [("pupilDS", "Pupil (px)", "#ffcc4d"), ("runDS", "Run (ticks/
 DECISION_DEFAULT = {"names": ["keep", "misfire", "reject"], "codes": [1, 2, 0],
                     "colours": ["#00cc00", "#ff9900", "#ff3333"]}
 PANEL_H = 56               # px per behaviour panel
+ASK_MERGE = True           # ask at the start whether to add / redo the pupil + HR merge
+ALIGN_SCRIPT = ""          # A_Parent_Align_Heka_Pupil_Inscopix.py; "" = look next to this repo
+
+
+def find_align_script():
+    here = os.path.dirname(os.path.abspath(__file__))
+    name = "A_Parent_Align_Heka_Pupil_Inscopix.py"
+    for c in ([ALIGN_SCRIPT] if ALIGN_SCRIPT else []) + [
+            os.path.join(here, name),
+            os.path.join(os.path.dirname(here), "OptoCardioInscopixAnalysisExtractCellsAndHeartRate", name)]:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def merge_inputs(folder):
+    """(HEKA *L.mat, *zoompup*.csv) in folder, or None for the ones missing."""
+    files = [f for f in os.listdir(folder) if not f.startswith(".")]
+    heka = [f for f in files if f.endswith("L.mat")]
+    pupil = [f for f in files if "zoompup" in f and f.lower().endswith(".csv")
+             and not f.endswith("_circlefit.csv")]
+    return (heka[0] if heka else None), (pupil[0] if pupil else None)
 
 
 # --------------------------------------------------------------------------------------
@@ -493,8 +522,10 @@ class ScrollRows(ttk.Frame):
 
 
 class ResultsViewer(tk.Toplevel):
-    def __init__(self, master=None, folder=None):
+    def __init__(self, master=None, folder=None, ask_merge=ASK_MERGE):
         super().__init__(master)
+        self.ask_merge = ask_merge   # ask once, for the first folder opened
+        self._merging = False
         self.title("Inscopix results viewer")
         self.geometry("1400x860")
         self.minsize(900, 600)
@@ -529,6 +560,8 @@ class ResultsViewer(tk.Toplevel):
                         command=self._apply_quality).pack(side="left", padx=(0, 10))
         ttk.Button(bar, text="Clear selection", command=self.clear_selection).pack(side="left")
         ttk.Button(bar, text="Save traces…", command=self.save_traces).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Merge pupil / HR…",
+                   command=lambda: self.offer_merge(explicit=True)).pack(side="left", padx=(6, 0))
 
         self.status = ttk.Label(bar, text="Open a folder with processed results.")
         self.status.pack(side="left", padx=10)
@@ -597,9 +630,107 @@ class ResultsViewer(tk.Toplevel):
             messagebox.showinfo("No results", f"No *_celltrace.csv files found in\n{folder}",
                                 parent=self)
             return
+        self.folder = os.path.abspath(folder)
         self.set_box.configure(values=[s["label"] for s in self.sets])
         self.set_box.current(0)               # a cnmfe result if any, else the newest
         self.load_set(0)
+        if self.ask_merge:
+            self.ask_merge = False
+            self.after(300, self.offer_merge)
+
+    # ------------------------------------------------------------------ merge
+    def offer_merge(self, explicit=False):
+        """Ask whether to add / redo the merge with the pupil and heart-rate data
+        (A_Parent_Align_Heka_Pupil_Inscopix.py) for the current result set's folder.
+        At the start (explicit=False) it stays quiet when there is nothing to merge."""
+        if self._merging:
+            messagebox.showinfo("Merge running", "The merge is still running.", parent=self)
+            return
+        if not self.sets:
+            return
+        rs = self.sets[max(self.set_box.current(), 0)]
+        folder = os.path.abspath(rs["dir"])
+        heka, pupil = merge_inputs(folder)
+        if not (heka and pupil):
+            if explicit:
+                missing = " and ".join(m for m, f in (("HEKA export (*L.mat)", heka),
+                                                       ("pupil file (*zoompup*.csv)", pupil))
+                                       if not f)
+                messagebox.showinfo("Nothing to merge", f"No {missing} in\n{folder}", parent=self)
+            return
+        redo = bool(rs.get("aligned"))
+        what = "Redo" if redo else "Add"
+        script = find_align_script()
+        if script is None:
+            messagebox.showinfo(f"{what} pupil / heart-rate merge",
+                                "A_Parent_Align_Heka_Pupil_Inscopix.py not found: clone "
+                                "OptoCardioInscopixAnalysisExtractCellsAndHeartRate next to this "
+                                "repository, or set ALIGN_SCRIPT in isx_viewer.py.", parent=self)
+            return
+        msg = (f"{what} the merge with the pupil and heart-rate data?\n\n"
+               f"HEKA: {heka}\nPupil: {pupil}\n\n"
+               + (f"This replaces {os.path.basename(rs['aligned'])}." if redo else
+                  "Pupil, running, heart rate and laser will be shown under the traces."))
+        if messagebox.askyesno(f"{what} pupil / heart-rate merge", msg, parent=self):
+            self.run_merge(script, folder, rs["traces"])
+
+    def run_merge(self, script, folder, traces):
+        """Run the alignment script in its own process; reload when it has saved the
+        _hekaAligned.mat (its laser figures stay open on their own)."""
+        self._merging = True
+        self.status.configure(text="Merging pupil and heart rate… (see the console)", foreground="")
+        self.config(cursor="watch")
+        q = queue.Queue()
+        env = dict(os.environ, ISX_NO_RELAUNCH="1")
+        env.pop("MPLBACKEND", None)
+
+        def work():
+            lines, saved = [], False
+            try:
+                proc = subprocess.Popen([sys.executable, "-u", script, folder, "--no-viewer"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, text=True, env=env,
+                                        cwd=os.path.dirname(script))
+                for line in proc.stdout:
+                    print(line, end="")
+                    lines.append(line.rstrip())
+                    if not saved and line.startswith("Saved") and "_hekaAligned.mat" in line:
+                        saved = True
+                        q.put(("saved", None))
+                proc.wait()
+                if not saved:
+                    q.put(("err", f"exit code {proc.returncode}\n\n" + "\n".join(lines[-15:])))
+            except Exception as e:  # noqa: BLE001
+                q.put(("err", f"{type(e).__name__}: {e}"))
+            q.put(("done", None))
+
+        def poll():
+            try:
+                kind, val = q.get_nowait()
+            except queue.Empty:
+                self.after(200, poll)
+                return
+            if kind == "saved":
+                self.config(cursor="")
+                self._reload(traces)
+            elif kind == "err":
+                self.config(cursor="")
+                self.status.configure(text="Merge failed", foreground="red")
+                messagebox.showerror("Merge failed", val, parent=self)
+            if kind == "done":
+                self._merging = False
+                return
+            self.after(200, poll)
+        threading.Thread(target=work, daemon=True).start()
+        self.after(200, poll)
+
+    def _reload(self, traces):
+        """Re-scan the folder and reload the result set of `traces`."""
+        self.sets = find_result_sets(self.folder)
+        self.set_box.configure(values=[s["label"] for s in self.sets])
+        i = next((k for k, s in enumerate(self.sets) if s["traces"] == traces), 0)
+        self.set_box.current(i)
+        self.load_set(i)
 
     def load_set(self, i):
         rs = self.sets[i]
@@ -627,8 +758,8 @@ class ResultsViewer(tk.Toplevel):
                         bg_fov = map_background(read_tiff(rs["fov"]), bg.shape)[0]
                     except Exception:  # noqa: BLE001 - unreadable FOV map: cell map only
                         bg_fov = None
-                aligned, aligned_msg = None, ("Pupil / running / HR / laser: run "
-                                              "A_Parent_Align_Heka_Pupil_Inscopix.m (MATLAB)")
+                aligned, aligned_msg = None, ("Pupil / running / HR / laser: "
+                                              "click \"Merge pupil / HR…\"")
                 if rs.get("aligned"):
                     try:
                         aligned = read_aligned(rs["aligned"])
@@ -1224,11 +1355,13 @@ def relaunch_outside_ipython(script, args=()):
 
 
 def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    ask = ASK_MERGE and "--no-merge-prompt" not in sys.argv[1:]
     root = tk.Tk()
     root.withdraw()
-    v = ResultsViewer(root, sys.argv[1] if len(sys.argv) > 1 else None)
+    v = ResultsViewer(root, args[0] if args else None, ask_merge=ask)
     v.protocol("WM_DELETE_WINDOW", root.destroy)
-    if len(sys.argv) <= 1:
+    if not args:
         root.after(100, v.open_folder)
     root.mainloop()
 
