@@ -88,9 +88,16 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
   the outlines between the cell map and the field of view
   (`<name>_cellmap-fov.tif` from `isx_cnmfe_dff.py`; FOV is greyed out when
   there is none).
-- Right (full height): the traces, most likely cell first, 10 at a time
-  (scroll for more), each with a check box that selects the cell: its trace
-  and outline get their own colour (several cells at once).
+- Right: the traces, most likely cell first, 10 at a time (scroll for more),
+  each with a check box that selects the cell: its trace and outline get their
+  own colour (several cells at once).
+- Right, below the traces: pupil, running, heart rate and laser on the same
+  time axis, laser trains shaded keep (green) / misfire (orange) / reject
+  (red), as in the MATLAB cell selector. They come from
+  `<name>_celltrace_hekaAligned.mat`, written next to the traces by
+  `A_Parent_Align_Heka_Pupil_Inscopix.m` in
+  [OptoCardioInscopixAnalysisExtractCellsAndHeartRate](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRate),
+  and need SciPy. Without that file a one-line hint is shown instead.
 - "Hide rejected cells" hides rejected traces and outlines, except cells you
   selected. "Reject duplicates" (on by default) rejects duplicate ROIs, marked
   "dup" (see below).

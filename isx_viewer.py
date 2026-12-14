@@ -12,6 +12,9 @@ or exported from IDPS:
     <name>_cellmap.tif            cell map with the ROI outlines drawn in white
     <name>_cellmap-fov.tif        optional: the cells on the field of view
                                   (isx_cnmfe_dff.py), shown with "FOV" above the map
+    <name>_celltrace_hekaAligned.mat  optional: pupil, running, heart rate and laser per
+                                  frame from the MATLAB A_Parent_Align_Heka_Pupil_Inscopix.m,
+                                  shown under the traces (needs SciPy)
 If the folder holds several result sets, those with "cnmfe" in the name (e.g.
 <name>_cnmfe_celltrace.csv from isx_cnmfe_dff.py) are listed first and the first one is
 opened; then the most recently processed (PREFER_PATTERN).
@@ -21,7 +24,9 @@ Window:
                     switches the image behind the outlines
     right           one trace per cell (10 visible, scroll for more), in yellow, with a
                     check box that selects the cell (trace and ROI get their own colour,
-                    several cells can be selected)
+                    several cells can be selected); below them pupil, running, heart rate
+                    and laser (trains coloured keep / misfire / reject) on the same time
+                    axis, when the MATLAB alignment has been run
 
 Outline pixels are matched to cells the way plot_cellmap_and_traces.m does it: the map's
 scale relative to the cell set is estimated from the outlines and the props centroids,
@@ -57,6 +62,14 @@ CONTOUR_MAX_FRAC = 0.6     # as plot_cellmap_and_traces.m
 PREFER_PATTERN = "cnmfe"   # result sets with this in the name are listed (and opened)
                            # first, as preferPattern in plot_cellmap_and_traces.m; "" = none
 VISIBLE_TRACES = 10
+# Pupil, running, heart rate and laser under the traces, from the MATLAB alignment
+# (<traces>_hekaAligned.mat, A_Parent_Align_Heka_Pupil_Inscopix.m); same order and
+# colours as select_cells_gui.m
+BEHAVIOUR_PANELS = [("pupilDS", "Pupil (px)", "#ffcc4d"), ("runDS", "Run (ticks/s)", "#4dccff"),
+                    ("hrDS", "HR (bpm)", "#ff5959"), ("laserDS", "Laser", "#999999")]
+DECISION_DEFAULT = {"names": ["keep", "misfire", "reject"], "codes": [1, 2, 0],
+                    "colours": ["#00cc00", "#ff9900", "#ff3333"]}
+PANEL_H = 56               # px per behaviour panel
 
 
 # --------------------------------------------------------------------------------------
@@ -159,6 +172,41 @@ def read_traces(path):
     return d[:, 0], names, ([s.lower() for s in row2] if has_status else None), d[:, 1:]
 
 
+def read_aligned(path):
+    """Pupil, running, heart rate and laser per trace frame from the MATLAB
+    <traces>_hekaAligned.mat. Returns a dict, or raises with a readable message."""
+    try:
+        import scipy.io as sio
+    except ImportError as e:
+        raise RuntimeError("install SciPy to show pupil, running, heart rate and laser") from e
+    wanted = ["t"] + [k for k, _, _ in BEHAVIOUR_PANELS] + \
+        ["laserDecisionDS", "decisionNames", "decisionCodes", "decisionColour"]
+    try:
+        m = sio.loadmat(path, squeeze_me=True, variable_names=wanted)
+    except NotImplementedError as e:          # MATLAB -v7.3 (HDF5) file
+        raise RuntimeError("the file was saved as MATLAB v7.3; save it with -v7") from e
+    if "t" not in m:
+        raise RuntimeError("no time vector t in the file")
+    out = {"t": np.asarray(m["t"], float).ravel()}
+    for key, _, _ in BEHAVIOUR_PANELS:
+        v = np.asarray(m.get(key, np.array([])), float).ravel()
+        out[key] = v if v.size == out["t"].size else None
+    dec = np.asarray(m.get("laserDecisionDS", np.array([])), float).ravel()
+    out["decision"] = dec if dec.size == out["t"].size else None
+    d = dict(DECISION_DEFAULT)
+    try:
+        names = [str(x) for x in np.atleast_1d(m["decisionNames"])]
+        codes = [int(x) for x in np.atleast_1d(m["decisionCodes"])]
+        cols = ["#%02x%02x%02x" % tuple(int(round(255 * float(c))) for c in np.ravel(rgb)[:3])
+                for rgb in np.atleast_1d(m["decisionColour"])]
+        if len(names) == len(codes) == len(cols):
+            d = {"names": names, "codes": codes, "colours": cols}
+    except (KeyError, TypeError, ValueError):
+        pass
+    out["decisions"] = d
+    return out
+
+
 def _preferred(path):
     return bool(PREFER_PATTERN) and PREFER_PATTERN in os.path.basename(path).lower()
 
@@ -180,6 +228,7 @@ def find_result_sets(folder):
                 if len(maps) > 1 and PREFER_PATTERN:   # several: the preferred one
                     maps = [v for v in maps if PREFER_PATTERN in v.lower()] or maps
                 cmap = maps[0] if len(maps) == 1 else None
+            aligned = lower.get((f[:-len(".csv")] + "_hekaAligned.mat").lower())
             fov = lower.get((base + "cellmap-fov.tif").lower()) or \
                 lower.get((base + "cellmap-fov.tiff").lower())
             tpath = os.path.join(root, f)
@@ -191,6 +240,7 @@ def find_result_sets(folder):
                 "props": os.path.join(root, props) if props else None,
                 "map": os.path.join(root, cmap) if cmap else None,
                 "fov": os.path.join(root, fov) if fov else None,
+                "aligned": os.path.join(root, aligned) if aligned else None,
                 "files": lower,
                 "outdated": _outdated_pca_ica(os.path.join(root, base + "steps.json")),
             })
@@ -513,6 +563,8 @@ class ResultsViewer(tk.Toplevel):
                  font=("TkDefaultFont", 8)).pack(side="left", padx=4)
         self.time_lbl = tk.Label(hdr, text="", fg="#bbb", bg=BG, font=("TkDefaultFont", 8))
         self.time_lbl.pack(side="right", padx=20)
+        self.beh_canvas = tk.Canvas(right, background=BG, highlightthickness=0, height=24)
+        self.beh_canvas.pack(side="bottom", fill="x")
         self.trace_area = ScrollRows(right)
         self.trace_area.pack(fill="both", expand=True)
 
@@ -526,6 +578,7 @@ class ResultsViewer(tk.Toplevel):
         mc.bind("<Button-5>", lambda e: self._map_wheel(e, -1))
         mc.bind("<Double-Button-3>", lambda e: self.zoom_fit())
         self.trace_area.canvas.bind("<Configure>", self._on_trace_resize, add="+")
+        self.beh_canvas.bind("<Configure>", lambda e: self._schedule(self.draw_behaviour, 80))
 
     def _schedule(self, fn, delay=60):
         """Run fn once after `delay` ms, coalescing repeated requests (resizes)."""
@@ -574,9 +627,17 @@ class ResultsViewer(tk.Toplevel):
                         bg_fov = map_background(read_tiff(rs["fov"]), bg.shape)[0]
                     except Exception:  # noqa: BLE001 - unreadable FOV map: cell map only
                         bg_fov = None
+                aligned, aligned_msg = None, ("Pupil / running / HR / laser: run "
+                                              "A_Parent_Align_Heka_Pupil_Inscopix.m (MATLAB)")
+                if rs.get("aligned"):
+                    try:
+                        aligned = read_aligned(rs["aligned"])
+                    except Exception as e:  # noqa: BLE001 - traces still shown
+                        aligned_msg = f"{os.path.basename(rs['aligned'])}: {e}"
                 q.put(("ok", dict(props=props, t=t, tnames=names, data=data,
                                   bg=bg, bg_fov=bg_fov, wy=wy, wx=wx, owner=owner,
-                                  cent=cent, label=label)))
+                                  cent=cent, label=label, aligned=aligned,
+                                  aligned_msg=aligned_msg)))
             except Exception as e:  # noqa: BLE001
                 q.put(("err", f"{type(e).__name__}: {e}"))
 
@@ -759,6 +820,115 @@ class ResultsViewer(tk.Toplevel):
             cv.delete("all")
             cv.create_line(0, h - 0.5, w, h - 0.5, fill="#262626")
             r["line"] = cv.create_line(*pts.ravel().tolist(), fill=self._colour(i), width=1)
+        self._schedule(self.draw_behaviour, 30)
+
+    # ------------------------------------------------------------------ behaviour panels
+    def draw_behaviour(self):
+        """Pupil, running, heart rate and laser under the traces, on the traces' x axis."""
+        cv = self.beh_canvas
+        cv.delete("all")
+        if not self.rs:
+            return
+        a = self.d.get("aligned")
+        if a is None:
+            if int(cv.cget("height")) != 24:
+                cv.configure(height=24)
+            cv.create_text(8, 12, anchor="w", fill="#888", font=("TkDefaultFont", 8),
+                           text=self.d.get("aligned_msg", ""))
+            return
+        want_h = len(BEHAVIOUR_PANELS) * PANEL_H + 22
+        if int(cv.cget("height")) != want_h:
+            cv.configure(height=want_h)
+            return                                    # redrawn by <Configure>
+        cw = cv.winfo_width()
+        # same x range as the trace canvases (right of the check boxes and names)
+        if self.rows and self.rows[0]["canvas"].winfo_width() > 10:
+            tc = self.rows[0]["canvas"]
+            x0 = tc.winfo_rootx() - cv.winfo_rootx() + 2
+            w = tc.winfo_width() - 4
+        else:
+            x0, w = 110, max(50, cw - 130)
+        tt = self.d["t"]
+        t0, t1 = float(tt[0]), float(tt[-1])
+        span = (t1 - t0) or 1.0
+        ta = a["t"]
+        nb = max(2, min(int(w), ta.size))
+        edges = np.linspace(0, ta.size, nb + 1).astype(int)[:-1]
+        xs = x0 + (ta[edges] - t0) / span * w
+        dec = a["decisions"]
+
+        def bins(v):
+            return np.fmin.reduceat(v, edges), np.fmax.reduceat(v, edges)
+
+        def polyline(top, v, lo, hi, colour, width):
+            mn, mx = bins(v)
+            yl = top + PANEL_H - 4 - (np.clip(mn, lo, hi) - lo) / (hi - lo) * (PANEL_H - 10)
+            yh = top + PANEL_H - 4 - (np.clip(mx, lo, hi) - lo) / (hi - lo) * (PANEL_H - 10)
+            ok = np.isfinite(mn) & np.isfinite(mx)
+            # one line per run of frames with data (NaN = gap)
+            starts = np.flatnonzero(ok & ~np.r_[False, ok[:-1]])
+            ends = np.flatnonzero(ok & ~np.r_[ok[1:], False])
+            for s0, e0 in zip(starts, ends):
+                idx = np.arange(s0, e0 + 1)
+                pts = np.empty((2 * idx.size, 2))
+                pts[0::2, 0] = pts[1::2, 0] = xs[idx]
+                pts[0::2, 1], pts[1::2, 1] = yl[idx], yh[idx]
+                if pts.shape[0] == 2:
+                    pts = np.vstack([pts, pts[-1] + [1, 0]])
+                cv.create_line(*pts.ravel().tolist(), fill=colour, width=width)
+
+        for k, (key, name, colour) in enumerate(BEHAVIOUR_PANELS):
+            top = 2 + k * PANEL_H
+            cv.create_line(x0, top + PANEL_H - 3, x0 + w, top + PANEL_H - 3, fill="#262626")
+            cv.create_text(4, top + (PANEL_H / 2 - 12 if key == "laserDS" else PANEL_H / 2),
+                           anchor="w", fill=colour, font=("TkDefaultFont", 8), text=name)
+            v = a.get(key)
+            if v is None or not np.isfinite(v).any():
+                cv.create_text(x0 + w / 2, top + PANEL_H / 2, fill="#666",
+                               font=("TkDefaultFont", 8), text="no data")
+                continue
+            if key == "laserDS":
+                lo, hi = -0.1, 1.1
+                d = a.get("decision")
+                has_dec = d is not None and np.isfinite(d).any()
+                if has_dec:
+                    # each train's time span shaded in its decision colour, then the
+                    # laser on top (trains are too short to colour the line alone)
+                    for code, col in zip(dec["codes"], dec["colours"]):
+                        on = d == code
+                        shade = "#%02x%02x%02x" % tuple(
+                            int(0.45 * c + 0.55 * b) for c, b in zip(hex_rgb(col), hex_rgb(BG)))
+                        for s0 in np.flatnonzero(on & ~np.r_[False, on[:-1]]):
+                            e0 = s0 + np.argmin(on[s0:]) if not on[s0:].all() else on.size
+                            xa = x0 + (ta[s0] - t0) / span * w
+                            xb = x0 + (ta[min(e0, ta.size - 1)] - t0) / span * w
+                            cv.create_rectangle(xa - 1, top + 2, max(xb, xa + 2) + 1,
+                                                top + PANEL_H - 4, fill=shade, outline=col)
+                polyline(top, v, lo, hi, "#dddddd" if has_dec else colour, 1)
+                if has_dec:                   # legend under the panel name
+                    for j, (nm, col) in enumerate(zip(dec["names"], dec["colours"])):
+                        cv.create_text(4, top + PANEL_H / 2 + 6 + 9 * j, anchor="nw",
+                                       fill=col, font=("TkDefaultFont", 7), text=nm)
+            else:
+                lo, hi = np.nanpercentile(v, [0.5, 99.5])
+                if not hi > lo:
+                    lo, hi = lo - 1, hi + 1
+                polyline(top, v, lo, hi, colour, 1)
+                cv.create_text(x0 - 4, top + 4, anchor="ne", fill="#888",
+                               font=("TkDefaultFont", 7), text=f"{hi:.4g}")
+                cv.create_text(x0 - 4, top + PANEL_H - 4, anchor="se", fill="#888",
+                               font=("TkDefaultFont", 7), text=f"{lo:.4g}")
+        # time axis
+        ybase = len(BEHAVIOUR_PANELS) * PANEL_H + 2
+        step = 10 ** np.floor(np.log10(span / 5))
+        step *= 5 if span / step > 25 else 2 if span / step > 10 else 1
+        for tick in np.arange(np.ceil(t0 / step) * step, t1 + 1e-9, step):
+            x = x0 + (tick - t0) / span * w
+            cv.create_line(x, ybase, x, ybase + 4, fill="#888")
+            cv.create_text(x, ybase + 5, anchor="n", fill="#bbb", font=("TkDefaultFont", 7),
+                           text=f"{tick:g}")
+        cv.create_text(x0 + w, ybase + 5, anchor="ne", fill="#bbb",
+                       font=("TkDefaultFont", 7), text="time (s)")
 
     # ------------------------------------------------------------------ selection
     def _colour(self, i):
