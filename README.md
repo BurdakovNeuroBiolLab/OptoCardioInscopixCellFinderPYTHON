@@ -21,7 +21,7 @@ All files are in this folder and must stay together.
 | `isx_batch_process.py` | Batch pipeline (command line), IDPS 1.9.x steps |
 | `isx_cnmfe_dff.py` | CNMFe only, on existing DF/F `.isxd` movies, with the same exports |
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
-| `isx_viewer.py` | Viewer for processed results: cell map, traces, cell images |
+| `isx_viewer.py` | Viewer for processed results: cell map (or field of view) and traces |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
 
 ## Outputs
@@ -84,12 +84,13 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
 - Left: the cell map with all ROI outlines in yellow. Click anywhere inside an
   ROI to select or deselect it; mouse wheel zooms around the cursor, dragging pans, and
   +/−/Fit above the map do the same. "Show unselected ROIs" off leaves only
-  the selected outlines.
-- Right, bottom: the traces, most likely cell first, 10 at a time (scroll for
-  more), each with two check boxes. The left box selects the cell: its trace and outline get their
-  own colour (several cells at once). The right box shows that cell's image
-  above (one at a time), or "Cell Images Not Found" if no per-cell TIFFs were
-  saved.
+  the selected outlines. "Image: Cell map / FOV" switches the picture behind
+  the outlines between the cell map and the field of view
+  (`<name>_cellmap-fov.tif` from `isx_cnmfe_dff.py`; FOV is greyed out when
+  there is none).
+- Right (full height): the traces, most likely cell first, 10 at a time
+  (scroll for more), each with a check box that selects the cell: its trace
+  and outline get their own colour (several cells at once).
 - "Hide rejected cells" hides rejected traces and outlines, except cells you
   selected. "Reject duplicates" (on by default) rejects duplicate ROIs, marked
   "dup" (see below).

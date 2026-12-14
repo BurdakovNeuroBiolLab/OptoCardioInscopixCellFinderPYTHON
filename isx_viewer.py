@@ -10,18 +10,18 @@ or exported from IDPS:
     <name>_celltrace.csv          traces (IDPS layout: names row, status row, time + cells)
     <name>_celltrace-props.csv    props (Name, Status, CentroidX, CentroidY, Size, ...)
     <name>_cellmap.tif            cell map with the ROI outlines drawn in white
-    <name>_cellimage_C00.tif ...  optional per-cell images (IDPS: <name>_C00.tif)
+    <name>_cellmap-fov.tif        optional: the cells on the field of view
+                                  (isx_cnmfe_dff.py), shown with "FOV" above the map
 If the folder holds several result sets, those with "cnmfe" in the name (e.g.
 <name>_cnmfe_celltrace.csv from isx_cnmfe_dff.py) are listed first and the first one is
 opened; then the most recently processed (PREFER_PATTERN).
 
 Window:
-    left            the cell map, all ROI outlines in yellow
-    right, bottom   one trace per cell (10 visible, scroll for more), in yellow, with two
-                    check boxes: the left one selects the cell (trace and ROI get their
-                    own colour, several cells can be selected); the right one shows that
-                    cell's image above (one at a time)
-    right, top      the image of the cell ticked on the right, or "Cell Images Not Found"
+    left            the cell map, all ROI outlines in yellow; "Cell map" / "FOV" above it
+                    switches the image behind the outlines
+    right           one trace per cell (10 visible, scroll for more), in yellow, with a
+                    check box that selects the cell (trace and ROI get their own colour,
+                    several cells can be selected)
 
 Outline pixels are matched to cells the way plot_cellmap_and_traces.m does it: the map's
 scale relative to the cell set is estimated from the outlines and the props centroids,
@@ -164,7 +164,7 @@ def _preferred(path):
 
 
 def find_result_sets(folder):
-    """All <name>_celltrace.csv under folder, each with its props, map and cell images."""
+    """All <name>_celltrace.csv under folder, each with its props, map and FOV map."""
     sets = []
     for root, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
@@ -180,6 +180,8 @@ def find_result_sets(folder):
                 if len(maps) > 1 and PREFER_PATTERN:   # several: the preferred one
                     maps = [v for v in maps if PREFER_PATTERN in v.lower()] or maps
                 cmap = maps[0] if len(maps) == 1 else None
+            fov = lower.get((base + "cellmap-fov.tif").lower()) or \
+                lower.get((base + "cellmap-fov.tiff").lower())
             tpath = os.path.join(root, f)
             mtime = os.path.getmtime(tpath)
             sets.append({
@@ -188,6 +190,7 @@ def find_result_sets(folder):
                 "dir": root, "base": base, "traces": tpath, "mtime": mtime,
                 "props": os.path.join(root, props) if props else None,
                 "map": os.path.join(root, cmap) if cmap else None,
+                "fov": os.path.join(root, fov) if fov else None,
                 "files": lower,
                 "outdated": _outdated_pca_ica(os.path.join(root, base + "steps.json")),
             })
@@ -212,22 +215,6 @@ def _outdated_pca_ica(steps_json):
         return producer == "isxd_numpy" and rec.get("params", {}).get("impl") != PCA_ICA_VERSION
     except Exception:  # noqa: BLE001 - no record, Inscopix cell set, unreadable: no warning
         return False
-
-
-def find_cell_image(rs, name):
-    """Per-cell image of `name` (e.g. C015), or None."""
-    files = rs["files"]
-    for cand in (f"{rs['base']}cellimage_{name}", f"{rs['base']}{name}",
-                 f"{rs['base'].rstrip('_-')}_{name}"):
-        for ext in (".tif", ".tiff"):
-            hit = files.get((cand + ext).lower())
-            if hit:
-                return os.path.join(rs["dir"], hit)
-    pat = re.compile(rf"[_-]{re.escape(name)}\.tiff?$", re.I)
-    for k, v in files.items():
-        if pat.search(k) and "cellmap" not in k:
-            return os.path.join(rs["dir"], v)
-    return None
 
 
 # --------------------------------------------------------------------------------------
@@ -258,10 +245,10 @@ def _fill_from_neighbours(img, mask, max_iter=50):
     return out
 
 
-def analyse_map(img, props):
-    """Background (H x W float 0-1), outline pixel coordinates (y, x), the index of the
-    cell each outline pixel belongs to (-1 = none), and every cell's centroid and radius
-    in map pixels (0-based; NaN when unknown)."""
+def map_background(img, shape=None):
+    """Greyscale background (float 0-1) of a cell map with its white outlines (and their
+    anti-aliasing halo) painted out, and the outline mask. With `shape`, the background
+    is resized (nearest pixel) to that shape, e.g. the FOV map to the cell map."""
     img = np.asarray(img)
     maxval = np.iinfo(img.dtype).max if np.issubdtype(img.dtype, np.integer) else 1.0
     f = img.astype(np.float64)
@@ -282,7 +269,18 @@ def analyse_map(img, props):
     bg = _fill_from_neighbours(gray, halo)
     lo, hi = np.percentile(bg, [0.5, 99.95])
     bg = np.clip((bg - lo) / max(hi - lo, 1e-12), 0, 1)
+    if shape is not None and bg.shape != tuple(shape):
+        ys = np.minimum((np.arange(shape[0]) * bg.shape[0] / shape[0]).astype(int), bg.shape[0] - 1)
+        xs = np.minimum((np.arange(shape[1]) * bg.shape[1] / shape[1]).astype(int), bg.shape[1] - 1)
+        bg = bg[np.ix_(ys, xs)]
+    return bg, white
 
+
+def analyse_map(img, props):
+    """Background (H x W float 0-1), outline pixel coordinates (y, x), the index of the
+    cell each outline pixel belongs to (-1 = none), and every cell's centroid and radius
+    in map pixels (0-based; NaN when unknown)."""
+    bg, white = map_background(img)
     wy, wx = np.nonzero(white)
     owner = np.full(wy.size, -1)
     n = len(props["names"])
@@ -453,9 +451,8 @@ class ResultsViewer(tk.Toplevel):
         self.configure(background=BG)
         self.sets, self.rs = [], None
         self.selected = {}          # cell index -> colour
-        self.image_cell = None      # cell index shown in the image panel
         self.rows = []
-        self._photo_map = self._photo_img = None
+        self._photo_map = None
         self._after = {}
         self.zoom, self.view = 1.0, None   # map zoom (1 = fit) and view centre (x, y)
         self._drag = None
@@ -494,6 +491,13 @@ class ResultsViewer(tk.Toplevel):
         self.show_unselected = tk.BooleanVar(value=True)
         ttk.Checkbutton(mbar, text="Show unselected ROIs", variable=self.show_unselected,
                         command=self.draw_map).pack(side="left")
+        self.map_image = tk.StringVar(value="map")        # "map" or "fov"
+        ttk.Label(mbar, text="Image:").pack(side="left", padx=(12, 2))
+        ttk.Radiobutton(mbar, text="Cell map", value="map", variable=self.map_image,
+                        command=self.draw_map).pack(side="left")
+        self.fov_button = ttk.Radiobutton(mbar, text="FOV", value="fov", variable=self.map_image,
+                                          command=self.draw_map, state="disabled")
+        self.fov_button.pack(side="left", padx=(4, 0))
         ttk.Button(mbar, text="Fit", width=4, command=self.zoom_fit).pack(side="right")
         ttk.Button(mbar, text="−", width=3, command=lambda: self.zoom_by(1 / 1.5)).pack(side="right")
         ttk.Button(mbar, text="+", width=3, command=lambda: self.zoom_by(1.5)).pack(side="right")
@@ -501,26 +505,16 @@ class ResultsViewer(tk.Toplevel):
         self.map_canvas = tk.Canvas(left, background=BG, highlightthickness=0)
         self.map_canvas.pack(fill="both", expand=True)
         pw.add(left, stretch="always", width=760)
-        right = tk.PanedWindow(pw, orient="vertical", background="#333", sashwidth=5)
+        right = tk.Frame(pw, background=BG)     # traces, full height
         pw.add(right, stretch="always")
-
-        top = tk.Frame(right, background=BG)
-        self.img_title = tk.Label(top, text="", fg="white", bg=BG, font=("TkDefaultFont", 10, "bold"))
-        self.img_title.pack(fill="x")
-        self.img_canvas = tk.Canvas(top, background=BG, highlightthickness=0)
-        self.img_canvas.pack(fill="both", expand=True)
-        right.add(top, stretch="always", height=380)
-
-        bottom = tk.Frame(right, background=BG)
-        hdr = tk.Frame(bottom, background=BG)
+        hdr = tk.Frame(right, background=BG)
         hdr.pack(fill="x")
-        tk.Label(hdr, text="Select  Image   Cell", fg="#bbb", bg=BG,
+        tk.Label(hdr, text="Select  Cell", fg="#bbb", bg=BG,
                  font=("TkDefaultFont", 8)).pack(side="left", padx=4)
         self.time_lbl = tk.Label(hdr, text="", fg="#bbb", bg=BG, font=("TkDefaultFont", 8))
         self.time_lbl.pack(side="right", padx=20)
-        self.trace_area = ScrollRows(bottom)
+        self.trace_area = ScrollRows(right)
         self.trace_area.pack(fill="both", expand=True)
-        right.add(bottom, stretch="always")
 
         self.map_canvas.bind("<Configure>", lambda e: self._schedule(self.draw_map))
         mc = self.map_canvas
@@ -531,7 +525,6 @@ class ResultsViewer(tk.Toplevel):
         mc.bind("<Button-4>", lambda e: self._map_wheel(e, 1))
         mc.bind("<Button-5>", lambda e: self._map_wheel(e, -1))
         mc.bind("<Double-Button-3>", lambda e: self.zoom_fit())
-        self.img_canvas.bind("<Configure>", lambda e: self._schedule(self.draw_cell_image))
         self.trace_area.canvas.bind("<Configure>", self._on_trace_resize, add="+")
 
     def _schedule(self, fn, delay=60):
@@ -575,9 +568,15 @@ class ResultsViewer(tk.Toplevel):
                 t, names, statuses, data = read_traces(rs["traces"])
                 img = read_tiff(rs["map"])
                 bg, wy, wx, owner, cent, label = analyse_map(img, props)
+                bg_fov = None
+                if rs.get("fov"):
+                    try:
+                        bg_fov = map_background(read_tiff(rs["fov"]), bg.shape)[0]
+                    except Exception:  # noqa: BLE001 - unreadable FOV map: cell map only
+                        bg_fov = None
                 q.put(("ok", dict(props=props, t=t, tnames=names, data=data,
-                                  bg=bg, wy=wy, wx=wx, owner=owner, cent=cent,
-                                  label=label)))
+                                  bg=bg, bg_fov=bg_fov, wy=wy, wx=wx, owner=owner,
+                                  cent=cent, label=label)))
             except Exception as e:  # noqa: BLE001
                 q.put(("err", f"{type(e).__name__}: {e}"))
 
@@ -614,7 +613,11 @@ class ResultsViewer(tk.Toplevel):
             fin = x[np.isfinite(x)]
             lo, hi = (np.percentile(fin, [0.5, 99.5]) if fin.size else (0, 1))
             self.norm[i] = (lo, hi if hi > lo else lo + 1)
-        self.selected, self.image_cell = {}, None
+        self.selected = {}
+        has_fov = res.get("bg_fov") is not None
+        self.fov_button.configure(state="normal" if has_fov else "disabled")
+        if not has_fov:
+            self.map_image.set("map")
         self.zoom, self.view = 1.0, None
         cols = [self.trace_col[i] for i in self.cells]
         self.score0, self.snr = (np.full(len(props["names"]), -np.inf),
@@ -638,7 +641,6 @@ class ResultsViewer(tk.Toplevel):
             self.status.configure(foreground="")
         self._build_rows()
         self.draw_map()
-        self.draw_cell_image()
 
     # ------------------------------------------------------------------ traces
     def _apply_quality(self, redraw=True):
@@ -704,12 +706,8 @@ class ResultsViewer(tk.Toplevel):
             fr.pack(fill="x")
             fr.pack_propagate(False)
             sv = tk.BooleanVar(value=i in self.selected)
-            iv = tk.BooleanVar(value=i == self.image_cell)
             tk.Checkbutton(fr, variable=sv, bg=BG, activebackground=BG, selectcolor="white",
                            command=lambda i=i, v=sv: self.toggle_select(i, v.get())
-                           ).pack(side="left")
-            tk.Checkbutton(fr, variable=iv, bg=BG, activebackground=BG, selectcolor="white",
-                           command=lambda i=i, v=iv: self.toggle_image(i, v.get())
                            ).pack(side="left")
             tag = " dup" if i in self.dups else " rej" if self.eff_status[i] == "rejected" else ""
             lab = tk.Label(fr, text=names[i] + tag,
@@ -719,7 +717,7 @@ class ResultsViewer(tk.Toplevel):
             cv = tk.Canvas(fr, background=BG, highlightthickness=0, height=rh)
             cv.pack(side="left", fill="both", expand=True)
             cv.bind("<Configure>", lambda e, i=i: self._schedule(self.draw_traces, 80))
-            self.rows.append({"cell": i, "frame": fr, "sel": sv, "img": iv, "label": lab,
+            self.rows.append({"cell": i, "frame": fr, "sel": sv, "label": lab,
                               "canvas": cv, "line": None})
         self.trace_area.canvas.yview_moveto(0)
         self.after(30, self.draw_traces)
@@ -789,8 +787,6 @@ class ResultsViewer(tk.Toplevel):
             self._refresh_cells(keep_scroll=True)     # its row appears / disappears
         else:
             self.draw_map()
-        if self.image_cell == i:
-            self.draw_cell_image()
 
     def clear_selection(self):
         for i in list(self.selected):
@@ -804,14 +800,6 @@ class ResultsViewer(tk.Toplevel):
                 if r["line"]:
                     r["canvas"].itemconfigure(r["line"], fill=YELLOW)
             self.draw_map()
-        self.draw_cell_image()
-
-    def toggle_image(self, i, on):
-        self.image_cell = i if on else None
-        for r in self.rows:  # only one image box ticked at a time
-            if r["cell"] != i:
-                r["img"].set(False)
-        self.draw_cell_image()
 
     # ------------------------------------------------------------------ drawing
     # ------------------------------------------------------------------ map view
@@ -836,7 +824,8 @@ class ResultsViewer(tk.Toplevel):
         cv = self.map_canvas
         if cv.winfo_width() < 20 or cv.winfo_height() < 20:
             return
-        bg = self.d["bg"]
+        show_fov = self.map_image.get() == "fov" and self.d.get("bg_fov") is not None
+        bg = self.d["bg_fov"] if show_fov else self.d["bg"]
         H, W = bg.shape
         cw, ch, s, x0, y0 = self._map_geom()
         xi = np.floor(x0 + (np.arange(cw) + 0.5) / s).astype(int)
@@ -874,7 +863,8 @@ class ResultsViewer(tk.Toplevel):
         cv.delete("all")
         cv.create_image(0, 0, image=self._photo_map, anchor="nw")
         cv.create_text(8, 8, anchor="nw", fill="#ddd", font=("TkDefaultFont", 9),
-                       text=f"{os.path.basename(self.rs['map'])}   zoom {self.zoom:.1f}x")
+                       text=f"{os.path.basename(self.rs['fov' if show_fov else 'map'])}"
+                            f"   zoom {self.zoom:.1f}x")
         cv.create_text(8, ch - 8, anchor="sw", fill="#999", font=("TkDefaultFont", 8),
                        text="click an ROI to select it · wheel: zoom · drag: pan")
 
@@ -1017,48 +1007,6 @@ class ResultsViewer(tk.Toplevel):
             return
         self.status.configure(text=f"Saved {len(cells)} cells ({sum(sel)} selected, "
                                    f"{sum(rej)} rejected) to {os.path.basename(path)}")
-
-    def draw_cell_image(self):
-        cv = self.img_canvas
-        cv.delete("all")
-        cw, ch = cv.winfo_width(), cv.winfo_height()
-        if not self.rs:
-            return
-        if self.image_cell is None:
-            self.img_title.configure(text="")
-            cv.create_text(cw // 2, ch // 2, fill="#888", font=("TkDefaultFont", 11),
-                           text="Tick the right-hand box of a trace to show its cell image")
-            return
-        name = self.d["props"]["names"][self.image_cell]
-        self.img_title.configure(text=name, fg=self._colour(self.image_cell))
-        path = find_cell_image(self.rs, name)
-        img = None
-        if path:
-            try:
-                img = np.asarray(read_tiff(path), dtype=np.float64)
-                if img.ndim == 3:
-                    img = img[..., :3].mean(2)
-            except Exception:  # noqa: BLE001
-                img = None
-        if img is None:
-            cv.create_text(cw // 2, ch // 2, fill="#ff6e6e", font=("TkDefaultFont", 14, "bold"),
-                           text="Cell Images Not Found")
-            return
-        img = np.nan_to_num(img)
-        lo, hi = np.percentile(img, [1, 99.9])
-        g = np.clip((img - lo) / max(hi - lo, 1e-12), 0, 1)
-        H, W = g.shape
-        s = min(max(cw, 20) / W, max(ch, 20) / H)
-        dw, dh = max(1, int(W * s)), max(1, int(H * s))
-        ys = np.minimum((np.arange(dh) / s).astype(int), H - 1)
-        xs = np.minimum((np.arange(dw) / s).astype(int), W - 1)
-        g = g[np.ix_(ys, xs)]
-        c = np.array(hex_rgb(self._colour(self.image_cell)), float) / 255
-        rgb = (g[:, :, None] * c[None, None, :] * 255).astype(np.uint8)   # tinted
-        self._photo_img = to_photo(rgb)
-        cv.create_image(cw // 2, ch // 2, image=self._photo_img, anchor="center")
-        cv.create_text(8, ch - 8, anchor="sw", fill="#999", font=("TkDefaultFont", 8),
-                       text=os.path.basename(path))
 
 
 # --------------------------------------------------------------------------------------
