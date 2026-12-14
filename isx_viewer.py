@@ -11,6 +11,9 @@ or exported from IDPS:
     <name>_celltrace-props.csv    props (Name, Status, CentroidX, CentroidY, Size, ...)
     <name>_cellmap.tif            cell map with the ROI outlines drawn in white
     <name>_cellimage_C00.tif ...  optional per-cell images (IDPS: <name>_C00.tif)
+If the folder holds several result sets, those with "cnmfe" in the name (e.g.
+<name>_cnmfe_celltrace.csv from isx_cnmfe_dff.py) are listed first and the first one is
+opened; then the most recently processed (PREFER_PATTERN).
 
 Window:
     left            the cell map, all ROI outlines in yellow
@@ -51,6 +54,8 @@ SELECT_COLOURS = ["#00e5ff", "#ff4081", "#76ff03", "#ff9100", "#d500f9", "#2979f
                   "#ff1744", "#1de9b6", "#c6ff00", "#f50057", "#00b0ff", "#ffab40"]
 BG = "#111111"
 CONTOUR_MAX_FRAC = 0.6     # as plot_cellmap_and_traces.m
+PREFER_PATTERN = "cnmfe"   # result sets with this in the name are listed (and opened)
+                           # first, as preferPattern in plot_cellmap_and_traces.m; "" = none
 VISIBLE_TRACES = 10
 
 
@@ -154,6 +159,10 @@ def read_traces(path):
     return d[:, 0], names, ([s.lower() for s in row2] if has_status else None), d[:, 1:]
 
 
+def _preferred(path):
+    return bool(PREFER_PATTERN) and PREFER_PATTERN in os.path.basename(path).lower()
+
+
 def find_result_sets(folder):
     """All <name>_celltrace.csv under folder, each with its props, map and cell images."""
     sets = []
@@ -168,6 +177,8 @@ def find_result_sets(folder):
             cmap = lower.get((base + "cellmap.tif").lower()) or lower.get((base + "cellmap.tiff").lower())
             if cmap is None:  # a single cell map in the folder will do
                 maps = [v for k, v in lower.items() if re.search(r"cellmap\.tiff?$", k)]
+                if len(maps) > 1 and PREFER_PATTERN:   # several: the preferred one
+                    maps = [v for v in maps if PREFER_PATTERN in v.lower()] or maps
                 cmap = maps[0] if len(maps) == 1 else None
             tpath = os.path.join(root, f)
             mtime = os.path.getmtime(tpath)
@@ -180,7 +191,8 @@ def find_result_sets(folder):
                 "files": lower,
                 "outdated": _outdated_pca_ica(os.path.join(root, base + "steps.json")),
             })
-    sets.sort(key=lambda r: -r["mtime"])           # most recently processed first
+    # preferred (cnmfe) results first, then the most recently processed
+    sets.sort(key=lambda r: (not _preferred(r["traces"]), -r["mtime"]))
     return sets
 
 
@@ -540,7 +552,7 @@ class ResultsViewer(tk.Toplevel):
                                 parent=self)
             return
         self.set_box.configure(values=[s["label"] for s in self.sets])
-        self.set_box.current(0)               # the most recently processed result
+        self.set_box.current(0)               # a cnmfe result if any, else the newest
         self.load_set(0)
 
     def load_set(self, i):
