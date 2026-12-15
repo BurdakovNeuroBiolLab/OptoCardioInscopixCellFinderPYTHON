@@ -34,10 +34,9 @@ plus <traces name>_laserTrains.csv (one row per train). At the end the results v
 
 Needs numpy, scipy, matplotlib and tifffile (or Pillow).
 
-Laser model: the MATLAB model (ECGBurstModel.mat) is a TreeBagger object that Python cannot
-read. Run export_burst_model_for_python.m (in OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab) once in MATLAB to
-write ECGBurstModel_python.mat; copy it into this folder or keep the two repositories side by side
-(same trees as plain arrays); until then the laser trains are found but not classified.
+Laser model: ECGBurstModel_python.mat (in this folder), the trees of the MATLAB model
+ECGBurstModel.mat as plain arrays. Remake it with export_burst_model_python.py (no MATLAB
+needed) whenever ECGBurstModel.mat is retrained.
 """
 import csv
 import os
@@ -171,8 +170,8 @@ def main():
             except Exception as e:  # noqa: BLE001
                 warn(f"ECG burst model not usable ({e}); laser trains will not be classified.")
         else:
-            warn("ECGBurstModel_python.mat not found (here or in ../OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab): run "
-                 "export_burst_model_for_python.m once in MATLAB to create it. Laser trains will be found but not classified.")
+            warn("ECGBurstModel_python.mat not found: run export_burst_model_python.py to "
+                 "create it from ECGBurstModel.mat. Laser trains will be found but not classified.")
 
     # ---------------------------------------------------------- 1. pupil
     pupil_diameter, _ = pupil_circle_fit(pupil_path)

@@ -31,6 +31,8 @@ All files are in this folder and must stay together.
 | `extract_heka_data_grin.py` | `Extract_HekaData_GRIN.m` and `alignPupilToHeka.m` |
 | `heart_rate.py` | R-peak detection (`nikMattia`, `claude`), `continuous_hrv_mouse`, `dfa_alpha1_local`, `flag_bad_ibi` |
 | `ecg_burst_model.py` | `extractBurstFeatures`, `decideBurstLabel`, `classifyECGBursts` and the forest from `ECGBurstModel_python.mat` |
+| `export_burst_model_python.py` | Writes `ECGBurstModel_python.mat` from the MATLAB `ECGBurstModel.mat` without MATLAB (needs mat-io) |
+| `ECGBurstModel_python.mat` | The ECG burst model's 500 trees as plain arrays, used for the laser keep / misfire / reject labels |
 | `matlab_compat.py` | MATLAB behaviour the alignment relies on (round, moving windows, prctile, findpeaks, bandpass, ...) |
 
 ## Outputs
@@ -303,14 +305,21 @@ as the `.m`, in capitals). It saves the same `<traces>_hekaAligned.mat`
 (readable by the MATLAB `select_cells_gui` and by `isx_viewer.py`), plus
 `<traces>_laserTrains.csv`, and opens `isx_viewer.py`.
 
-The laser classification needs `ECGBurstModel_python.mat`: MATLAB's
-TreeBagger model cannot be read by Python, so run
-`export_burst_model_for_python` once in MATLAB in
-[OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab)
-and commit the file it writes there. It is found when the two repositories
-are cloned side by side (or copy it into this folder). It stores test inputs with MATLAB's scores, and Python
-refuses the model if its trees do not give the same scores. Without the
-file, the trains are found and saved but not classified.
+The laser classification uses `ECGBurstModel_python.mat` (in this folder):
+the trees of the trained MATLAB model `ECGBurstModel.mat` (a TreeBagger
+object, which scipy cannot read) as plain arrays. When the model is
+retrained, remake it without MATLAB:
+
+```bash
+pip install mat-io
+python export_burst_model_python.py path/to/ECGBurstModel.mat
+```
+
+(without a path it looks in this folder and in the MATLAB repository cloned
+next to this one). It checks every tree before saving. In MATLAB,
+`export_burst_model_for_python.m` writes the same file and also stores
+MATLAB's own scores for test inputs, which the Python loader then compares
+against.
 
 The Python version follows the MATLAB code step by step, but the ECG
 band-pass filter (`bandpass`) and `findpeaks` are re-implementations, so
