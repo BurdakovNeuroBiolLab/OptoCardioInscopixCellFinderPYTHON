@@ -101,7 +101,8 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
   there is none).
 - Right: the traces, most likely cell first, 10 at a time (scroll for more),
   each with a check box that selects the cell: its trace and outline get their
-  own colour (several cells at once).
+  own colour (several cells at once). "Select all" above the check boxes
+  selects every cell listed (untick it, or "Clear selection", to clear).
 - Right, below the traces: pupil, running, heart rate and laser on the same
   time axis, laser trains shaded keep (green) / misfire (orange) / reject
   (red), as in the MATLAB cell selector. They come from

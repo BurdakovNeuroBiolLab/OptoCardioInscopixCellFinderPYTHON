@@ -30,7 +30,8 @@ Window:
                     switches the image behind the outlines
     right           one trace per cell (10 visible, scroll for more), in yellow, with a
                     check box that selects the cell (trace and ROI get their own colour,
-                    several cells can be selected); below them pupil, running, heart rate
+                    several cells can be selected; "Select all" above the boxes selects
+                    every listed cell); below them pupil, running, heart rate
                     and laser (trains coloured keep / misfire / reject) on the same time
                     axis, when the MATLAB alignment has been run
 
@@ -590,8 +591,11 @@ class ResultsViewer(tk.Toplevel):
         pw.add(right, stretch="always")
         hdr = tk.Frame(right, background=BG)
         hdr.pack(fill="x")
-        tk.Label(hdr, text="Select  Cell", fg="#bbb", bg=BG,
-                 font=("TkDefaultFont", 8)).pack(side="left", padx=4)
+        self.all_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(hdr, text="Select all", variable=self.all_var, command=self._select_all_clicked,
+                       fg="#bbb", bg=BG, activebackground=BG, activeforeground="#fff",
+                       selectcolor="#333", highlightthickness=0, bd=0,
+                       font=("TkDefaultFont", 8)).pack(side="left", padx=4)
         self.time_lbl = tk.Label(hdr, text="", fg="#bbb", bg=BG, font=("TkDefaultFont", 8))
         self.time_lbl.pack(side="right", padx=20)
         self.beh_canvas = tk.Canvas(right, background=BG, highlightthickness=0, height=24)
@@ -909,6 +913,7 @@ class ResultsViewer(tk.Toplevel):
             self.rows.append({"cell": i, "frame": fr, "sel": sv, "label": lab,
                               "canvas": cv, "line": None})
         self.trace_area.canvas.yview_moveto(0)
+        self._sync_all_box()
         self.after(30, self.draw_traces)
 
     def _on_trace_resize(self, event):
@@ -1085,8 +1090,35 @@ class ResultsViewer(tk.Toplevel):
             self._refresh_cells(keep_scroll=True)     # its row appears / disappears
         else:
             self.draw_map()
+        self._sync_all_box()
+
+    def _select_all_clicked(self):
+        if self.all_var.get():
+            self.select_all()
+        else:
+            self.clear_selection()
+
+    def select_all(self):
+        """Select every cell listed in the trace panel (rejected ones too unless hidden)."""
+        if not self.rows:
+            self.all_var.set(False)
+            return
+        for r in self.rows:
+            i = r["cell"]
+            if i not in self.selected:
+                self.selected[i] = SELECT_COLOURS[len(self.selected) % len(SELECT_COLOURS)]
+            r["sel"].set(True)
+            r["label"].configure(fg=self._colour(i))
+            if r["line"]:
+                r["canvas"].itemconfigure(r["line"], fill=self._colour(i))
+        self.all_var.set(True)
+        self.draw_map()
+
+    def _sync_all_box(self):
+        self.all_var.set(bool(self.rows) and all(r["cell"] in self.selected for r in self.rows))
 
     def clear_selection(self):
+        self.all_var.set(False)
         for i in list(self.selected):
             self.selected.pop(i)
         if self.hide_rejected.get():
