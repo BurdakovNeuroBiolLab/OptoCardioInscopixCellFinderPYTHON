@@ -1,4 +1,4 @@
-# OptoCardioInscopixCellFinder: Inscopix batch processing (Python)
+# OptoCardioInscopixCellFinderPYTHON: Inscopix batch processing (Python)
 
 Processes raw Inscopix `.isxd` movies with the steps of Inscopix Data Processing (IDPS)
 1.9.x, for any number of files:
@@ -7,7 +7,7 @@ preprocess → spatial filter → motion correction (mean-image reference) → c
 to the valid area → DF/F → PCA-ICA or CNMFe → event detection → auto
 accept/reject → export.
 
-The exports are named so that [OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab)
+The exports are named so that [OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB)
 (`A_Parent_Align_Heka_Pupil_Inscopix` / `plot_cellmap_and_traces`) finds them:
 copy them into the recording folder next to the HEKA and pupil files. The same
 alignment in Python, `A_Parent_Align_Heka_Pupil_Inscopix.py`, is in this
@@ -107,7 +107,7 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
   (red), as in the MATLAB cell selector. They come from
   `<name>_celltrace_hekaAligned.mat`, written next to the traces by
   `A_Parent_Align_Heka_Pupil_Inscopix.py` (this repository) or the `.m` in
-  [OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab),
+  [OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB),
   and need SciPy. Without that file a one-line hint is shown instead.
 - Merge with pupil and heart rate: when the viewer opens a folder that holds
   the HEKA export (`*L.mat`) and the pupil file (`*zoompup*.csv`), it asks

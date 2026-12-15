@@ -3,7 +3,7 @@
 export_burst_model_python.py: write ECGBurstModel_python.mat from ECGBurstModel.mat
 without MATLAB.
 
-ECGBurstModel.mat (OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab) holds the
+ECGBurstModel.mat (OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB) holds the
 ECG burst model as a MATLAB TreeBagger object, which scipy cannot read. The mat-io
 package decodes MATLAB objects, so this script takes the 500 trees out of it (split
 variable, cut point, children and class probabilities of every node) and saves them as
@@ -29,8 +29,8 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MATLAB_REPOS = ("OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab",
-                "OptoCardioInscopixAnalysisExtractCellsAndHeartRate")
+MATLAB_REPOS = ("OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB",
+                "OptoCardioInscopixAnalysisExtractCellsAndHeartRate")    # new name, old name
 
 
 def _names(a):

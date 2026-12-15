@@ -88,7 +88,7 @@ CLASSIFY_LASER = True
 TREATMENT = ""             # 'opto', 'ctrl', or '' = from the HEKA file name ('ctrl' in the
                            # name -> ctrl, otherwise opto)
 BURST_MODEL_FILE = ""      # "" = ECGBurstModel_python.mat in this folder, else in
-                           # ../OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab
+                           # ../OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB
 BLOCK_GAP_SEC = 5          # s, laser off for longer starts a new block
 BURST_GAP_SEC = 0.3        # s, a longer gap between pulses ends a train
 PRE_BLOCK_SEC = 10         # s of ECG before each block given to the model
@@ -104,8 +104,8 @@ ALIGN_METHOD = ["time", "mean", "sum", "mean", "mean", "mean", "mean", "mean"]
 
 
 # the MATLAB repository, looked for next to this one (for ECGBurstModel_python.mat)
-MATLAB_REPOS = ("OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab",
-                "OptoCardioInscopixAnalysisExtractCellsAndHeartRate")
+MATLAB_REPOS = ("OptoCardioInscopixAnalysisExtractCellsAndHeartRateMATLAB",
+                "OptoCardioInscopixAnalysisExtractCellsAndHeartRate")    # new name, old name
 
 
 def warn(msg):
