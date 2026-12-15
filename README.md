@@ -7,9 +7,11 @@ preprocess → spatial filter → motion correction (mean-image reference) → c
 to the valid area → DF/F → PCA-ICA or CNMFe → event detection → auto
 accept/reject → export.
 
-The exports are named so that [OptoCardioInscopixAnalysisExtractCellsAndHeartRate](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRate)
+The exports are named so that [OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab)
 (`A_Parent_Align_Heka_Pupil_Inscopix` / `plot_cellmap_and_traces`) finds them:
-copy them into the recording folder next to the HEKA and pupil files.
+copy them into the recording folder next to the HEKA and pupil files. The same
+alignment in Python, `A_Parent_Align_Heka_Pupil_Inscopix.py`, is in this
+repository (see "Alignment with HEKA and pupil (Python)" below).
 
 ## Files
 
@@ -23,6 +25,13 @@ All files are in this folder and must stay together.
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
 | `isx_viewer.py` | Viewer for processed results: cell map (or field of view) and traces |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
+| `A_Parent_Align_Heka_Pupil_Inscopix.py` | Alignment of the HEKA (ECG, running, laser) and pupil data to the cell traces: Python version of the MATLAB parent script |
+| `pupil_circle_fit.py` | `pupilCircleFit.m` |
+| `cell_traces.py` | Reading the cell traces, props and cell map (as `plot_cellmap_and_traces.m`) |
+| `extract_heka_data_grin.py` | `Extract_HekaData_GRIN.m` and `alignPupilToHeka.m` |
+| `heart_rate.py` | R-peak detection (`nikMattia`, `claude`), `continuous_hrv_mouse`, `dfa_alpha1_local`, `flag_bad_ibi` |
+| `ecg_burst_model.py` | `extractBurstFeatures`, `decideBurstLabel`, `classifyECGBursts` and the forest from `ECGBurstModel_python.mat` |
+| `matlab_compat.py` | MATLAB behaviour the alignment relies on (round, moving windows, prctile, findpeaks, bandpass, ...) |
 
 ## Outputs
 
@@ -95,17 +104,16 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
   time axis, laser trains shaded keep (green) / misfire (orange) / reject
   (red), as in the MATLAB cell selector. They come from
   `<name>_celltrace_hekaAligned.mat`, written next to the traces by
-  `A_Parent_Align_Heka_Pupil_Inscopix` (`.m` or `.py`) in
-  [OptoCardioInscopixAnalysisExtractCellsAndHeartRate](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRate),
+  `A_Parent_Align_Heka_Pupil_Inscopix.py` (this repository) or the `.m` in
+  [OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab),
   and need SciPy. Without that file a one-line hint is shown instead.
 - Merge with pupil and heart rate: when the viewer opens a folder that holds
   the HEKA export (`*L.mat`) and the pupil file (`*zoompup*.csv`), it asks
   whether to add the merge (or redo it, if `_hekaAligned.mat` already
   exists). Yes runs `A_Parent_Align_Heka_Pupil_Inscopix.py` on that folder and
-  reloads the panels when it has saved. The script is looked for in
-  `../OptoCardioInscopixAnalysisExtractCellsAndHeartRate` (clone that
-  repository next to this one) or at `ALIGN_SCRIPT` in `isx_viewer.py`, and
-  needs SciPy and matplotlib. "Merge pupil / HR…" asks again at any time;
+  reloads the panels when it has saved. The script is the one in this folder
+  (or `ALIGN_SCRIPT` in `isx_viewer.py`) and needs SciPy and matplotlib.
+  "Merge pupil / HR…" asks again at any time;
   `--no-merge-prompt` (or `ASK_MERGE = False`) skips the question at the start.
 - "Hide rejected cells" hides rejected traces and outlines, except cells you
   selected. "Reject duplicates" (on by default) rejects duplicate ROIs, marked
@@ -273,3 +281,37 @@ import isxd_numpy as ix
 mov = ix.IsxdMovie("rec.isxd")       # mov.shape, mov.period
 frames = mov.get_frames(0, 100)      # float32 (frames, height, width)
 ```
+
+## Alignment with HEKA and pupil (Python)
+
+Needs Python 3 with numpy, scipy, matplotlib and tifffile (or Pillow):
+
+```bash
+pip install numpy scipy matplotlib tifffile
+```
+
+```bash
+python A_Parent_Align_Heka_Pupil_Inscopix.py "D:/data/m954/day1"
+```
+
+The recording folder holds one each of `*celltrace.csv`,
+`*celltrace-props.csv`, `*cellmap.tif`, the HEKA export `*L.mat` and the
+DeepLabCut `*zoompup*.csv` (cnmfe files preferred when there are several).
+Without a folder it uses the current folder if it holds a `*zoompup*.csv`,
+otherwise it asks for one. Settings are at the top of the script (same names
+as the `.m`, in capitals). It saves the same `<traces>_hekaAligned.mat`
+(readable by the MATLAB `select_cells_gui` and by `isx_viewer.py`), plus
+`<traces>_laserTrains.csv`, and opens `isx_viewer.py`.
+
+The laser classification needs `ECGBurstModel_python.mat`: MATLAB's
+TreeBagger model cannot be read by Python, so run
+`export_burst_model_for_python` once in MATLAB in
+[OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRateMatlab)
+and commit the file it writes there. It is found when the two repositories
+are cloned side by side (or copy it into this folder). It stores test inputs with MATLAB's scores, and Python
+refuses the model if its trees do not give the same scores. Without the
+file, the trains are found and saved but not classified.
+
+The Python version follows the MATLAB code step by step, but the ECG
+band-pass filter (`bandpass`) and `findpeaks` are re-implementations, so
+R-peak times and burst features can differ slightly from MATLAB.

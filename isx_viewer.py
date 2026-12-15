@@ -18,8 +18,7 @@ or exported from IDPS:
 
 When a folder opens and it holds the HEKA export (*L.mat) and the DeepLabCut pupil file
 (*zoompup*.csv), a dialog asks whether to add (or redo) the merge with the pupil and
-heart-rate data: Yes runs A_Parent_Align_Heka_Pupil_Inscopix.py (from
-OptoCardioInscopixAnalysisExtractCellsAndHeartRate, next to this repository, or
+heart-rate data: Yes runs A_Parent_Align_Heka_Pupil_Inscopix.py (in this folder, or
 ALIGN_SCRIPT) on that folder and reloads. "Merge pupil / HR…" does the same at any time.
     python isx_viewer.py [folder] --no-merge-prompt     (no dialog at the start)
 If the folder holds several result sets, those with "cnmfe" in the name (e.g.
@@ -78,15 +77,14 @@ DECISION_DEFAULT = {"names": ["keep", "misfire", "reject"], "codes": [1, 2, 0],
                     "colours": ["#00cc00", "#ff9900", "#ff3333"]}
 PANEL_H = 56               # px per behaviour panel
 ASK_MERGE = True           # ask at the start whether to add / redo the pupil + HR merge
-ALIGN_SCRIPT = ""          # A_Parent_Align_Heka_Pupil_Inscopix.py; "" = look next to this repo
+ALIGN_SCRIPT = ""          # A_Parent_Align_Heka_Pupil_Inscopix.py; "" = the one in this folder
 
 
 def find_align_script():
     here = os.path.dirname(os.path.abspath(__file__))
     name = "A_Parent_Align_Heka_Pupil_Inscopix.py"
     for c in ([ALIGN_SCRIPT] if ALIGN_SCRIPT else []) + [
-            os.path.join(here, name),
-            os.path.join(os.path.dirname(here), "OptoCardioInscopixAnalysisExtractCellsAndHeartRate", name)]:
+            os.path.join(here, name)]:
         if c and os.path.isfile(c):
             return c
     return None
@@ -663,9 +661,8 @@ class ResultsViewer(tk.Toplevel):
         script = find_align_script()
         if script is None:
             messagebox.showinfo(f"{what} pupil / heart-rate merge",
-                                "A_Parent_Align_Heka_Pupil_Inscopix.py not found: clone "
-                                "OptoCardioInscopixAnalysisExtractCellsAndHeartRate next to this "
-                                "repository, or set ALIGN_SCRIPT in isx_viewer.py.", parent=self)
+                                "A_Parent_Align_Heka_Pupil_Inscopix.py not found next to "
+                                "isx_viewer.py; set ALIGN_SCRIPT in isx_viewer.py.", parent=self)
             return
         msg = (f"{what} the merge with the pupil and heart-rate data?\n\n"
                f"HEKA: {heka}\nPupil: {pupil}\n\n"
