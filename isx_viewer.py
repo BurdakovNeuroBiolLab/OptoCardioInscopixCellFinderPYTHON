@@ -77,6 +77,11 @@ BEHAVIOUR_PANELS = [("pupilDS", "Pupil (px)", "#ffcc4d"), ("runDS", "Run (ticks/
 DECISION_DEFAULT = {"names": ["keep", "misfire", "reject"], "codes": [1, 2, 0],
                     "colours": ["#00cc00", "#ff9900", "#ff3333"]}
 PANEL_H = 56               # px per behaviour panel
+# "Save cellTraceECGPupilRunning…": window around every laser train in the KEEP /
+# MISFIRE / REJECT matrices, from EVENT_PRE_S before the train starts to EVENT_POST_S
+# after the longest train of the recording ends
+EVENT_PRE_S = 5.0
+EVENT_POST_S = 5.0
 ASK_MERGE = True           # ask at the start whether to add / redo the pupil + HR merge
 ALIGN_SCRIPT = ""          # A_Parent_Align_Heka_Pupil_Inscopix.py; "" = the one in this folder
 
@@ -198,6 +203,135 @@ def read_traces(path):
         d = np.genfromtxt(path, delimiter=",", skip_header=skip)
     d = np.atleast_2d(d)[:, :len(names) + 1]
     return d[:, 0], names, ([s.lower() for s in row2] if has_status else None), d[:, 1:]
+
+
+def experiment_info(path):
+    """Experiment from the folder names, e.g. .../Expt4_Opto_15Hz_intermittent_5min_Anaethesia/
+    <day>/<mouse>/...: name, number, condition, laser frequency, pattern, stimulation
+    duration, anaesthesia, and the sub-folders below the experiment folder."""
+    parts = os.path.normpath(os.path.abspath(path)).split(os.sep)
+    info = {"experiment": "", "exptNumber": np.nan, "condition": "", "laserFreqHz": np.nan,
+            "laserPattern": "", "stimDuration": "", "stimDurationS": np.nan,
+            "anaesthesia": False, "subFolders": "", "mouse": ""}
+    for k in range(len(parts) - 1, -1, -1):
+        m = re.match(r"expt(\d+)_", parts[k], re.I)
+        if not m:
+            continue
+        name = parts[k]
+        info.update(experiment=name, exptNumber=float(m.group(1)),
+                    subFolders="/".join(parts[k + 1:-1]))
+        for tok in name.split("_")[1:]:
+            low = tok.lower()
+            if re.fullmatch(r"[\d.]+hz", low):
+                info["laserFreqHz"] = float(low[:-2])
+            elif re.fullmatch(r"[\d.]+(s|sec|min)", low):
+                num = float(re.match(r"[\d.]+", low).group())
+                info["stimDuration"] = tok
+                info["stimDurationS"] = num * (60 if low.endswith("min") else 1)
+            elif low in ("intermittent", "continuous"):
+                info["laserPattern"] = low
+            elif low.startswith("ana"):              # Anaesthesia / Anesthesia / Anaethesia
+                info["anaesthesia"] = True
+            elif not info["condition"]:
+                info["condition"] = tok              # Opto, Ctrl, ...
+        break
+    mouse = re.search(r"(?<![a-z])m\d{2,}", os.path.abspath(path), re.I)
+    info["mouse"] = mouse.group() if mouse else ""
+    return info
+
+
+def read_laser_trains(path, t):
+    """Laser trains of the merged file: dicts with block, train, onsetS (trace time),
+    durationS, decision, confidence. From burstTable when it is a plain struct (Python
+    A_Parent_Align_Heka_Pupil_Inscopix.py); a MATLAB table cannot be read outside MATLAB,
+    so then from laserDecisionDS (each run of one decision code is one train)."""
+    import scipy.io as sio
+    m = sio.loadmat(path, squeeze_me=True, struct_as_record=False,
+                    variable_names=["burstTable", "laserDecisionDS", "decisionNames", "decisionCodes"])
+    bt = m.get("burstTable")
+    if bt is not None and hasattr(bt, "_fieldnames") and "onsetTraceS" in bt._fieldnames:
+        on = np.atleast_1d(bt.onsetTraceS).astype(float)
+        n = on.size
+        if n:
+            def col(f):
+                v = np.atleast_1d(getattr(bt, f, np.array([])))
+                return v if v.size == n else np.full(n, np.nan)
+            dec = col("decision")
+            return [{"block": float(col("block")[k]), "train": float(col("train")[k]),
+                     "onsetS": on[k], "durationS": float(col("durationS")[k]),
+                     "decision": str(dec[k]), "confidence": float(col("confidence")[k])}
+                    for k in range(n)], "burstTable"
+    dec = np.asarray(m.get("laserDecisionDS", np.array([])), float).ravel()
+    if dec.size != t.size:
+        return [], "none"
+    try:
+        names = [str(x) for x in np.atleast_1d(m["decisionNames"])]
+        codes = [int(x) for x in np.atleast_1d(m["decisionCodes"])]
+    except (KeyError, TypeError, ValueError):
+        names, codes = DECISION_DEFAULT["names"], DECISION_DEFAULT["codes"]
+    by_code = dict(zip(codes, names))
+    dt = float(np.median(np.diff(t)))
+    trains, k = [], 0
+    while k < dec.size:
+        if np.isnan(dec[k]):
+            k += 1
+            continue
+        e = k
+        while e + 1 < dec.size and dec[e + 1] == dec[k]:
+            e += 1
+        trains.append({"block": np.nan, "train": float(len(trains) + 1), "onsetS": float(t[k]),
+                       "durationS": (e - k + 1) * dt, "decision": by_code.get(int(dec[k]), ""),
+                       "confidence": np.nan})
+        k = e + 1
+    return trains, "laserDecisionDS"
+
+
+def build_behaviour_matrices(t, cell_traces, cell_names, aligned_path,
+                             pre_s=EVENT_PRE_S, post_s=EVENT_POST_S):
+    """cellTraceECGPupilRunning (frames x columns: time, the cells, HR, RMSSD, pupil,
+    running, laser, laser decision) and, per decision, a frames x columns x trains matrix
+    of windows around the laser trains (time column = s from train onset)."""
+    import scipy.io as sio
+    m = sio.loadmat(aligned_path, squeeze_me=True, struct_as_record=False,
+                    variable_names=["t", "hrDS", "hrvDS", "pupilDS", "runDS", "laserDS",
+                                    "laserDecisionDS"])
+    n = t.size
+    if np.asarray(m.get("t", []), float).size != n:
+        raise RuntimeError(f"{os.path.basename(aligned_path)} has a different number of frames "
+                           "than the traces: run the merge again")
+
+    def get(v):
+        v = np.asarray(v, float).ravel() if v is not None else np.array([])
+        return v if v.size == n else np.full(n, np.nan)
+    rmssd = getattr(m.get("hrvDS"), "RMSSD", None)
+    beh = [("HR (bpm)", get(m.get("hrDS"))), ("RMSSD (ms)", get(rmssd)),
+           ("pupil diameter (px)", get(m.get("pupilDS"))), ("running (ticks/s)", get(m.get("runDS"))),
+           ("laser (fraction of frame on)", get(m.get("laserDS"))),
+           ("laser decision (1 keep, 2 misfire, 0 reject)", get(m.get("laserDecisionDS")))]
+    columns = ["time (s)"] + list(cell_names) + [b[0] for b in beh]
+    full = np.column_stack([np.asarray(t, float), np.asarray(cell_traces, float).reshape(n, -1)]
+                           + [b[1] for b in beh])
+
+    trains, source = read_laser_trains(aligned_path, t)
+    dt = float(np.median(np.diff(t)))
+    max_dur = max([tr["durationS"] for tr in trains if np.isfinite(tr["durationS"])] or [0])
+    pre_n = int(round(pre_s / dt))
+    post_n = int(round((max_dur + post_s) / dt))
+    offs = np.arange(-pre_n, post_n + 1)
+    event_t = np.round(offs * dt, 9)
+    events = {}
+    for name in ("keep", "misfire", "reject"):
+        sel = [tr for tr in trains if tr["decision"] == name]
+        M = np.full((offs.size, full.shape[1], len(sel)), np.nan)
+        for j, tr in enumerate(sel):
+            idx = int(round((tr["onsetS"] - t[0]) / dt)) + offs
+            ok = (idx >= 0) & (idx < n)
+            M[ok, :, j] = full[idx[ok], :]
+            M[:, 0, j] = event_t                     # time from train onset
+        events[name] = (M, sel)
+    return {"full": full, "columns": columns, "events": events, "eventTime": event_t,
+            "preS": pre_n * dt, "postS": post_n * dt - max_dur, "maxTrainS": max_dur,
+            "trainSource": source, "nTrains": len(trains)}
 
 
 def read_aligned(path):
@@ -559,6 +693,8 @@ class ResultsViewer(tk.Toplevel):
                         command=self._apply_quality).pack(side="left", padx=(0, 10))
         ttk.Button(bar, text="Clear selection", command=self.clear_selection).pack(side="left")
         ttk.Button(bar, text="Save traces…", command=self.save_traces).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Save cellTraceECGPupilRunning…",
+                   command=self.save_behaviour_matrices).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Merge pupil / HR…",
                    command=lambda: self.offer_merge(explicit=True)).pack(side="left", padx=(6, 0))
 
@@ -1338,6 +1474,79 @@ class ResultsViewer(tk.Toplevel):
         self.status.configure(text=f"Saved {len(cells)} cells ({sum(sel)} selected, "
                                    f"{sum(rej)} rejected) to {os.path.basename(path)}")
 
+
+
+    def save_behaviour_matrices(self):
+        """cellTraceECGPupilRunning and its KEEP / MISFIRE / REJECT laser windows, for the
+        selected cells, to a .mat file (the full matrix also as .csv)."""
+        if not self.rs:
+            return
+        if not self.rs.get("aligned"):
+            messagebox.showinfo("No pupil / heart-rate merge",
+                                "This result has no _hekaAligned.mat yet: use \"Merge pupil / "
+                                "HR…\" first.", parent=self)
+            return
+        try:
+            import scipy.io as sio
+        except ImportError:
+            messagebox.showerror("Needs SciPy", "Saving .mat files needs SciPy.", parent=self)
+            return
+        cells = sorted(self.selected)                 # file order (C00, C01, ...)
+        if not cells and not messagebox.askyesno(
+                "No cells selected", "No cells are selected. Save heart rate, pupil, running "
+                "and laser without cell traces?", parent=self):
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title="Save cellTraceECGPupilRunning", initialdir=self.rs["dir"],
+            initialfile=f"{self.rs['base']}cellTraceECGPupilRunning.mat",
+            defaultextension=".mat", filetypes=[("MATLAB", "*.mat")])
+        if not path:
+            return
+        try:
+            res, info = self.write_behaviour_matrices(path, cells)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("Could not save", f"{type(e).__name__}: {e}", parent=self)
+            return
+        counts = ", ".join(f"{res['events'][k][0].shape[2]} {k}" for k in ("keep", "misfire", "reject"))
+        expt = f" [{info['experiment']}]" if info["experiment"] else ""
+        self.status.configure(text=f"Saved {len(cells)} cells + HR / pupil / running / laser "
+                                   f"({counts} trains){expt} to {os.path.basename(path)}",
+                              foreground="")
+
+    def write_behaviour_matrices(self, path, cells):
+        import scipy.io as sio
+        props, X, t = self.d["props"], self.d["data"], self.d["t"]
+        names = [props["names"][i] for i in cells]
+        res = build_behaviour_matrices(t, X[:, [self.trace_col[i] for i in cells]],
+                                       names, self.rs["aligned"])
+        info = experiment_info(self.rs["traces"])
+        obj = lambda v: np.array(list(v), dtype=object).reshape(1, -1)  # noqa: E731
+        out = {
+            "cellTraceECGPupilRunning": res["full"],
+            "cellTraceECGPupilRunningColumns": obj(res["columns"]),
+            "cellNames": obj(names),
+            "eventTimeS": res["eventTime"].reshape(-1, 1),
+            "eventWindow": {"preS": res["preS"], "postS": res["postS"],
+                            "longestTrainS": res["maxTrainS"],
+                            "note": "KEEP / MISFIRE / REJECT: frames x columns x trains, "
+                                    "columns as cellTraceECGPupilRunningColumns but column 1 = "
+                                    "s from train onset; window from preS before onset to "
+                                    "postS after the longest train ends"},
+            "exptInfo": info,
+            "sourceTraces": os.path.basename(self.rs["traces"]),
+            "sourceAligned": os.path.basename(self.rs["aligned"]),
+            "laserTrainsFrom": res["trainSource"],
+        }
+        for name, (M, sel) in res["events"].items():
+            key = "cellTraceECGPupilRunning" + name.upper()
+            out[key] = M
+            out[key + "Trains"] = {f: np.array([tr[f] for tr in sel], float).reshape(-1, 1)
+                                   for f in ("block", "train", "onsetS", "durationS", "confidence")}
+        sio.savemat(path, out, do_compression=True, oned_as="column")
+        with open(os.path.splitext(path)[0] + ".csv", "w", newline="") as f:
+            csv.writer(f).writerow(res["columns"])
+            np.savetxt(f, res["full"], delimiter=",", fmt="%.7g")
+        return res, info
 
 # --------------------------------------------------------------------------------------
 # Starting from Spyder / Jupyter

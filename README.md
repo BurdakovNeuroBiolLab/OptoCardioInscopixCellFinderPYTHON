@@ -121,6 +121,22 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
 - "Hide rejected cells" hides rejected traces and outlines, except cells you
   selected. "Reject duplicates" (on by default) rejects duplicate ROIs, marked
   "dup" (see below).
+- "Save cellTraceECGPupilRunning…" (needs the pupil / HR merge) writes
+  `<name>_cellTraceECGPupilRunning.mat` (and the full matrix as `.csv`) for the
+  selected cells, on the trace frames:
+  - `cellTraceECGPupilRunning`: frames × columns over the whole recording:
+    time, each selected cell, HR, RMSSD, pupil, running, laser, laser decision
+    (names in `cellTraceECGPupilRunningColumns`).
+  - `cellTraceECGPupilRunningKEEP`, `…MISFIRE`, `…REJECT`: a window around
+    every laser train with that decision, frames × the same columns × trains
+    (column 1 = s from train onset, also in `eventTimeS`); from `EVENT_PRE_S`
+    (5 s) before the train starts to `EVENT_POST_S` (5 s) after the longest
+    train of the recording ends. `…KEEPTrains` etc. give each train's block,
+    number, onset, duration and confidence.
+  - `exptInfo`: from the experiment folder the recording is in, e.g.
+    `Expt4_Opto_15Hz_intermittent_5min_Anaethesia/<day>/<mouse>/`: experiment,
+    number, condition, laser frequency, intermittent / continuous, stimulation
+    duration (s), anaesthesia, the sub-folders (day / mouse) and the mouse ID.
 - "Save traces…" writes the trace matrix of all cells with the selection:
   CSV (header rows: cell names, software status, software rejected 1/0,
   rejection reason, likelihood rank, user selected 1/0, selection colour; then
