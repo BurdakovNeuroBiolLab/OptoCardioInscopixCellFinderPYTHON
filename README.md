@@ -22,6 +22,7 @@ All files are in this folder and must stay together.
 | `isx_batch_gui.py` | GUI: select `.isxd` files, set parameters, batch process |
 | `isx_batch_process.py` | Batch pipeline (command line), IDPS 1.9.x steps |
 | `isx_cnmfe_dff.py` | CNMFe only, on existing DF/F `.isxd` movies, with the same exports |
+| `track_cells_across_days.py` | Tracks each mouse's CNMFe cells across days (IDPS longitudinal registration) and plots them side by side |
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
 | `isx_viewer.py` | Viewer for processed results: cell map (or field of view) and traces |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
@@ -291,6 +292,42 @@ python isx_cnmfe_dff.py "D:/experiment"
 python isx_cnmfe_dff.py testData
 python isx_cnmfe_dff.py rec1-DFF.isxd rec2-DFF.isxd -o cnmfe_out --min-pnr 6
 python isx_cnmfe_dff.py --help
+```
+
+**Tracking cells across days** (`track_cells_across_days.py`)
+
+Matches each mouse's CNMFe cells between recording days, using the outputs of
+`isx_cnmfe_dff.py` (`-CNMFE.isxd` cell set, props, traces and cell map). Pick
+any folder: every cell set below it is grouped by mouse and day, so one run
+covers a whole experiment (`experiment > day > mouse`, e.g. `Expt1/d10/m946`,
+`day 1/m946`) or one mouse (`m946/d10`, `m946/d11`). The mouse is the `mXXX` in
+the file names, else the mouse folder name; the day is the nearest folder named
+like `d10`, `day1` or `day 1`, else the mouse folder's parent. Days are ordered
+by number.
+
+The IDPS longitudinal registration aligns every day's field of view to the
+first day and matches accepted cells (duplicate rejections from the props CSV
+included) whose footprints correlate by at least 0.5. For each mouse with two
+or more days it writes, into the chosen folder (or `-o`):
+
+| File | Contents |
+|---|---|
+| `<mouse>_tracked_cells.png` | One column per day: field of view with the tracked cells in colour (same colour and number on every day) and the other accepted cells dashed; below, one row per tracked cell with its trace on each day |
+| `<mouse>_tracked_cells.csv` | Each tracked cell's name on each day, lowest footprint correlation (NCC), largest centroid distance, weak flag |
+| `<mouse>_registration-idps.csv` | The IDPS match table |
+| `<mouse>_registration-transform.csv` | Affine transform from the first day to each day |
+
+Matches with NCC below 0.7 are marked `?` (weak). Traces of different days are
+separate sessions and are not expected to look alike; only the footprints
+decide a match. The settings (`MIN_CORRELATION`, `WEAK_NCC`, `MIN_DAYS`,
+`DAY_PATTERN`) are at the top of the script; `--min-days 3` plots only cells
+found on at least 3 days, `--mouse m946` runs one mouse. Started without a
+folder, it opens a folder dialog.
+
+```
+python track_cells_across_days.py
+python track_cells_across_days.py testData/m946
+python track_cells_across_days.py "P:/.../Expt1_Opto_15Hz_intermittent_30s" --mouse m946 --min-days 3
 ```
 
 Load an `.isxd` file in Python:
