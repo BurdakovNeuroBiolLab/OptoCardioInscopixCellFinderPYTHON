@@ -395,15 +395,22 @@ python track_cells_across_days.py "P:/.../Expt1_Opto_15Hz_intermittent_30s" --mo
 
 **Laser-train responses of the tracked cells** (`plot_tracked_laser_responses.py`)
 
-After tracking, one figure per mouse with four columns (first day misfire,
-first day keep, second day misfire, second day keep), each a window of 1000 ms
-before to 1000 ms after the 500 ms train:
+After tracking, one figure per mouse covering every day that has a
+`_hekaAligned.mat` with laser trains. Each day gets one column per decision it
+has trains for (misfire, then keep), so a day with no keep train takes a single
+column instead of an empty pair, and a mouse with no keep train anywhere shows
+misfire only. Each column is a window of 1000 ms before to 1000 ms after the
+500 ms train. The cells are the tracked ones, so they are those matched on at
+least `MIN_DAYS` days:
 
-* **A** the field of view of each day, its own ROIs solid and the other day's
-  dashed in the same colour, labelled with the tracked cell number and `r` when
-  that cell was rejected on that day;
-* **B** a heatmap, one row per tracked cell (accepted first, then rejected),
-  of its average response to that column's trains, baseline subtracted;
+* **A** the field of view of each day (spanning that day's columns), its own
+  ROIs solid and dashed in the same colour the first day's ROIs moved into that
+  day's frame with the saved alignment (on the first day's own panel, the
+  second day's), labelled with the tracked cell number and `r` when that cell
+  was rejected on that day;
+* **B** a heatmap, one row per tracked cell (accepted first, then rejected,
+  then the cells not found on that day as a blank row marked `-`), of its
+  average response to that column's trains, baseline subtracted;
 * **C** the average over the cells accepted on that day and, in the row below,
   over the rejected ones; each panel also draws its own cells thin in the ROI
   colours behind the mean;

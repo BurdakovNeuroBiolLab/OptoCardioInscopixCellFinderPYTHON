@@ -2,14 +2,17 @@
 Laser-train responses of the cells tracked across two days (track_cells_across_days.py),
 with heart rate, pupil and running, split by the keep / misfire decision of each train.
 
-One figure per mouse, four columns: first day misfire, first day keep, second day misfire,
-second day keep.
-  A  (spans the two columns of a day) field of view of that day; its own ROIs solid, the
-     other day's ROIs (moved with the saved alignment) dashed in the same colour. Labels are
-     the tracked cell numbers, with "r" if the cell was rejected on that day (e.g. 30r).
+One figure per mouse, two columns per day (misfire, then keep), for every day that has a
+_hekaAligned.mat with laser trains. Cells come from the tracking, so they are the ones
+matched on at least MIN_DAYS days; a cell missing from one day leaves that column blank.
+  A  (spans the two columns of a day) field of view of that day; its own ROIs solid, and
+     dashed in the same colour the first day's ROIs moved into this day's frame with the
+     saved alignment (on the first day's own panel, the second day's). Labels are the
+     tracked cell numbers, with "r" if the cell was rejected on that day (e.g. 30r).
   B  heatmap: one row per tracked cell, its average response to the trains of that column
      (baseline = mean of the PRE_S before the train onset subtracted). Cells accepted on that
-     day first in numerical order, then the rejected ones (below the white line).
+     day first in numerical order, then the rejected ones (below the white line), then the
+     cells not found on that day (marked -, blank row).
   C  the average over the cells accepted on that day, and below it over the rejected ones;
      each panel also shows its own cells thin, in the ROI colours (mean +- SEM over cells).
   D  heart rate: every train in a thin line, the average thick; then pupil and running.
@@ -105,21 +108,36 @@ def main(argv=None):
     from scipy import ndimage
 
     days, cells, tf = load(a.root, a.mouse, tracking)
-    days = days[:2]
+    skipped = [d for d, _, D in days if not (D["beh"] and D["beh"].get("trains"))]
+    if skipped:
+        print("no laser trains (run A_Parent_Align_Heka_Pupil_Inscopix.py): "
+              + ", ".join(skipped))
+    days = [d for d in days if d[2]["beh"] and d[2]["beh"].get("trains")]
+    if not days:
+        p.error(f"{a.mouse}: no day has a _hekaAligned.mat with laser trains")
+    nd = len(days)
     dnames = [d for d, _, _ in days]
     n = len(cells)
     col = T.colours(n)
     # trace times in seconds (track_cells_across_days keeps them in minutes)
-    tsec = {k: days[k][2]["t"] * 60.0 for k in range(2)}
+    tsec = {k: days[k][2]["t"] * 60.0 for k in range(nd)}
     dt = float(np.median(np.diff(tsec[0])))
     tt = np.arange(-PRE_S, TRAIN_S + POST_S + dt / 2, dt)
     base = tt < 0
 
     # ------------------------------------------------------------ responses per column
+    #   a day gets a column per decision that it has trains for, so a day with no keep
+    #   train takes one column, not an empty pair
     columns = []          # (day index, decision)
-    for k in range(2):
+    for k in range(nd):
         for dec in ("misfire", "keep"):
-            columns.append((k, dec))
+            if any(tr["decision"] == dec for tr in days[k][2]["beh"]["trains"]):
+                columns.append((k, dec))
+    empty = [f"{dnames[k]} {dec}" for k in range(nd) for dec in ("misfire", "keep")
+             if (k, dec) not in columns]
+    if empty:
+        print("no trains, column left out: " + ", ".join(empty))
+    ncol = len(columns)
     res = {}
     for k, dec in columns:
         day, files, D = days[k]
@@ -128,6 +146,9 @@ def main(argv=None):
         rows, status = [], []
         for c in cells:
             name = c[day]
+            if not name:                      # cell not found on this day
+                rows.append(np.full(tt.size, np.nan)); status.append("")
+                continue
             x = np.asarray(D["traces"][name], float)
             bad = ~np.isfinite(x)
             if bad.any():
@@ -143,11 +164,12 @@ def main(argv=None):
 
     # row order per day: accepted on that day (cell number order), then rejected
     order = {}
-    for k in range(2):
-        st = [c[f"{dnames[k]}_status"] for c in cells]
+    for k in range(nd):
+        st = [c[f"{dnames[k]}_status"] if c[dnames[k]] else "" for c in cells]
         acc = [i for i in range(n) if st[i] == "accepted"]
-        rej = [i for i in range(n) if st[i] != "accepted"]
-        order[k] = (acc + rej, len(acc))
+        rej = [i for i in range(n) if st[i] not in ("accepted", "")]
+        absent = [i for i in range(n) if st[i] == ""]
+        order[k] = (acc + rej + absent, len(acc))
 
     # colour scale from the columns with enough trains (a 2-train average is mostly noise)
     allrows = np.concatenate([r["rows"] for r in res.values() if r["n"] >= 5]
@@ -155,42 +177,53 @@ def main(argv=None):
     vmax = np.nanpercentile(np.abs(allrows), 99) or 1
 
     # ------------------------------------------------------------ figure
-    fig = plt.figure(figsize=(21, 24))
-    gs = GridSpec(7, 4, figure=fig,
-                  height_ratios=[6.6, 0.32 * n + 0.6, 1.3, 1.3, 1.4, 1.1, 1.1],
-                  hspace=0.32, wspace=0.22, left=0.05, right=0.93, top=0.95, bottom=0.062)
-    fig.suptitle(f"{a.mouse}: responses of the {n} cells tracked across {dnames[0]} and "
-                 f"{dnames[1]} to the laser trains ({PRE_S * 1000:.0f} ms before, "
+    width = 5.25 * ncol
+    # the field of view keeps its shape, so row 0 is as tall as the widest day's panel
+    span = max(sum(kk == k for kk, _ in columns) for k in range(nd))
+    fig = plt.figure(figsize=(width, 24))
+    gs = GridSpec(7, ncol, figure=fig,
+                  height_ratios=[3.3 * span, 0.32 * n + 0.6, 1.3, 1.3, 1.4, 1.1, 1.1],
+                  hspace=0.32, wspace=0.22, left=1.05 / width, right=1 - 1.47 / width,
+                  top=0.95, bottom=0.062)
+    dlist = ", ".join(dnames[:-1]) + f" and {dnames[-1]}"
+    fig.suptitle(f"{a.mouse}: responses of the {n} cells tracked across {dlist} "
+                 f"to the laser trains ({PRE_S * 1000:.0f} ms before, "
                  f"{TRAIN_S * 1000:.0f} ms train, {POST_S * 1000:.0f} ms after)", fontsize=13)
 
     # A: fields of view
-    H, Wd = days[0][2]["imgs"][0].shape
-    W12 = tf[dnames[1]]
-    for k in range(2):
+    for k in range(nd):
         day, files, D = days[k]
-        other = 1 - k
+        mine = [ci for ci, (kk, _) in enumerate(columns) if kk == k]
+        if not mine:
+            continue
+        # dashed: the reference day's ROIs (the second day's on the reference panel itself),
+        # moved into this day's frame with the saved alignment
+        other = (1 if k == 0 else 0) if nd > 1 else k
         Do = days[other][2]
-        ax = fig.add_subplot(gs[0, 2 * k:2 * k + 2])
+        W = tf[dnames[other if k == 0 else k]]
+        ax = fig.add_subplot(gs[0, mine[0]:mine[-1] + 1])
         lo, hi = np.percentile(D["fov"], (1, 99.7))
         ax.imshow(D["fov"], cmap="gray", vmin=lo, vmax=hi)
         h, w = D["imgs"][0].shape
         for i, c in enumerate(cells):
+            if other != k and c[dnames[other]]:
+                oth = Do["imgs"][Do["names"].index(c[dnames[other]])].astype(np.float32)
+                flags = cv2.INTER_LINEAR + (cv2.WARP_INVERSE_MAP if k == 0 else 0)
+                T.outline(ax, cv2.warpAffine(oth, W, (w, h), flags=flags),
+                          D["scale"], col[i], 1.3, (0, (2.5, 1.5)))
+            if not c[day]:
+                continue
             own = D["imgs"][D["names"].index(c[day])]
-            oth = Do["imgs"][Do["names"].index(c[dnames[other]])].astype(np.float32)
-            if k == 0:     # second day's ROI into the first day's frame
-                oth = cv2.warpAffine(oth, W12, (w, h), flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP)
-            else:          # first day's ROI into the second day's frame
-                oth = cv2.warpAffine(oth, W12, (w, h), flags=cv2.INTER_LINEAR)
-            T.outline(ax, oth, D["scale"], col[i], 1.3, (0, (2.5, 1.5)))
             T.outline(ax, own, D["scale"], col[i], 1.9, "-")
             cy, cx = ndimage.center_of_mass(own)
             lab = f"{c['cell']}{'r' if c[f'{day}_status'] != 'accepted' else ''}"
             ax.text(cx * D["scale"] + 8, cy * D["scale"] - 8, lab, color=col[i], fontsize=10,
                     fontweight="bold")
-        ax.set_title(f"{day} field of view: {day} ROIs solid, {dnames[other]} ROIs dashed "
-                     f"(r = rejected on {day})", fontsize=11)
+        ax.set_title(f"{day} field of view\n{day} ROIs solid"
+                     + ("" if other == k else f", {dnames[other]} ROIs dashed")
+                     + f" (r = rejected on {day})", fontsize=10)
         ax.set_axis_off()
-        if k == 0:
+        if mine[0] == 0:
             ax.text(-0.02, 1.02, "A", transform=ax.transAxes, fontsize=16, fontweight="bold")
 
     # shared limits
@@ -225,7 +258,9 @@ def main(argv=None):
             ax.axhline(n_acc - 0.5, color="w", lw=2.5)
             ax.axhline(n_acc - 0.5, color="k", lw=0.8)
         ax.set_yticks(range(len(M)))
-        ax.set_yticklabels([f"{cells[i]['cell']}{'' if r['status'][i] == 'accepted' else 'r'}"
+        ax.set_yticklabels([f"{cells[i]['cell']}"
+                            + ("" if r["status"][i] == "accepted"
+                               else "-" if r["status"][i] == "" else "r")
                             for i in rows_order], fontsize=7)
         for lbl, i in zip(ax.get_yticklabels(), rows_order):
             lbl.set_color(col[i])
@@ -287,13 +322,14 @@ def main(argv=None):
                 if row == 4:
                     ax.text(-0.18, 1.02, "D", transform=ax.transAxes, fontsize=16,
                             fontweight="bold")
-    cax = fig.add_axes([0.945, 0.55, 0.008, 0.16])
+    cax = fig.add_axes([1 - 1.15 / width, 0.55, 0.25 / width, 0.16])
     fig.colorbar(im, cax=cax).set_label("response (CNMFe trace,\nbaseline subtracted)", fontsize=8)
     fig.text(0.5, 0.024, "Heart rate is 60 / interval from the R peaks, not the 3 s windowed "
              "hrDS of the merge (that window hides the pacing).", ha="center", fontsize=9,
              color="0.3")
     fig.text(0.5, 0.009, "Rows of B: cells accepted on that day in numerical order, then the "
-             f"rejected ones (r, below the line). Baseline = mean of the {PRE_S * 1000:.0f} ms "
+             f"rejected ones (r, below the line), then the cells not found on that day "
+             f"(-, blank row). Baseline = mean of the {PRE_S * 1000:.0f} ms "
              "before the onset. Trains are 2 s apart, so the end of the window overlaps the "
              "next train of the block.", ha="center", fontsize=9, color="0.3")
     out = a.out or os.path.join(tracking, f"{a.mouse}_laser_responses.png")
