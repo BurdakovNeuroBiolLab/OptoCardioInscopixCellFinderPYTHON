@@ -23,6 +23,7 @@ All files are in this folder and must stay together.
 | `isx_batch_process.py` | Batch pipeline (command line), IDPS 1.9.x steps |
 | `isx_cnmfe_dff.py` | CNMFe only, on existing DF/F `.isxd` movies, with the same exports |
 | `track_cells_across_days.py` | Tracks each mouse's CNMFe cells across days (IDPS longitudinal registration) and plots them side by side |
+| `plot_tracked_laser_responses.py` | Laser-train responses (keep / misfire) of the tracked cells, with heart rate, pupil and running |
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
 | `isx_viewer.py` | Viewer for processed results: cell map (or field of view) and traces |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
@@ -325,9 +326,13 @@ found on at least 3 days, `--mouse m946` runs one mouse. Started without a
 folder, it opens a folder dialog.
 
 Registration (`METHOD`, `--method`): `auto` (default) aligns each later day to
-the first in four ways (none, a field-of-view shift, a field-of-view shift +
-rotation, and the IDPS transform) and keeps the one under which the footprints
-match best, then pairs cells one to one (footprint correlation >= 0.5, within
+the first in five ways (a cell search, none, a field-of-view shift, a
+field-of-view shift + rotation, and the IDPS transform). The cell search tries
+shifts up to `MAX_SHIFT` (30 px), rotations up to `MAX_ROTATION` (5 deg) and a
+stretch / squeeze in x and y up to `MAX_STRETCH` (5%) for the most overlapping
+footprints (a stretch is only used when it adds real overlap). Of the five
+it keeps the one under which the footprints match best, then pairs cells one
+to one (footprint correlation >= 0.5, within
 `MAX_DISTANCE` px). Neither image alone is always right: the tissue can move
 against the lens edge between sessions (the field of view then misleads), and
 with few cells the IDPS alignment can fail. `<mouse>_fov-alignment.png` shows
@@ -336,8 +341,9 @@ the alignment used. `fov` and `idps` use one method only.
 Align by hand with `--manual` (or `MANUAL_ALIGN = True`; started from the
 dialog, it asks): for every later day a window shows the first day (magenta)
 over that day (green) as field of view, cell footprints or both. Shift and
-rotate with the boxes, the arrow keys (1 px, Shift 0.25 px) and `,` / `.`
-(0.1 deg, Shift 1 deg), or start from one of the automatic alignments; the
+rotate (and stretch) with the boxes, the arrow keys (1 px, Shift 0.25 px)
+and `,` / `.` (0.1 deg, Shift 1 deg), or start from one of the automatic
+alignments; the
 number of cells that pair up updates as you go. Accepted alignments are saved
 in `<mouse>_alignment-manual.csv` and reused on later runs (`--manual` opens
 the window again, `--ignore-manual` ignores the file).
@@ -356,6 +362,33 @@ python track_cells_across_days.py
 python track_cells_across_days.py testData/m946
 python track_cells_across_days.py testData --include-rejected --manual
 python track_cells_across_days.py "P:/.../Expt1_Opto_15Hz_intermittent_30s" --mouse m946 --min-days 3
+```
+
+**Laser-train responses of the tracked cells** (`plot_tracked_laser_responses.py`)
+
+After tracking, one figure per mouse with four columns (first day misfire,
+first day keep, second day misfire, second day keep), each a window of 1000 ms
+before to 1000 ms after the 500 ms train:
+
+* **A** the field of view of each day, its own ROIs solid and the other day's
+  dashed in the same colour, labelled with the tracked cell number and `r` when
+  that cell was rejected on that day;
+* **B** a heatmap, one row per tracked cell (accepted first, then rejected),
+  of its average response to that column's trains, baseline subtracted;
+* **C** the average over the cells (mean +- SEM);
+* **D** heart rate, pupil and running, every train thin and the average thick.
+
+The heart rate is `60 / interval` from the R peaks, not `hrDS` of the merge:
+`hrDS` averages over a 3 s window (nikMattia), and because trains repeat every
+2 s that window turns the pacing during a keep train into an apparent dip of
+about 20 bpm.
+
+Needs `<mouse>_tracked_cells.csv` and `<mouse>_registration-transform.csv` from
+`track_cells_across_days.py`, and the HEKA / pupil merge in each recording
+folder.
+
+```
+python plot_tracked_laser_responses.py testData --mouse m949 --tracking testData/tracking_auto
 ```
 
 Load an `.isxd` file in Python:

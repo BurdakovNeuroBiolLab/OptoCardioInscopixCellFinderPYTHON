@@ -10,9 +10,12 @@ Uses the outputs of isx_cnmfe_dff.py in each day's folder:
     <name>_cnmfe_cellmap-fov.tif       field of view              (else _cnmfe_cellmap.tif)
 
 Registration (METHOD, --method):
-  auto (default) every later day is aligned to the first day in four ways: not at all, a shift
-       and a shift + rotation fitted on the fields of view (as in fov below), and the IDPS
-       transform (as in idps below). The one under which the two days' footprints match best
+  auto (default) every later day is aligned to the first day in five ways: a cell search,
+       not at all, a shift and a shift + rotation fitted on the fields of view (as in fov
+       below), and the IDPS transform (as in idps below). The cell search tries shifts up
+       to MAX_SHIFT (30) px, rotations up to MAX_ROTATION (5) deg and a stretch / squeeze in
+       x and y up to MAX_STRETCH (5%) and keeps the one under which the most footprints
+       overlap; a stretch is only used when it adds real overlap. The one under which the two days' footprints match best
        (sum of the footprint correlations of the pairs >= MIN_CORRELATION) is kept, then cells
        are paired as in fov. Neither image alone is always right: on these recordings the
        tissue sometimes moves against the lens edge between sessions (the field of view then
@@ -78,13 +81,17 @@ Examples
 """
 
 # ======================= Settings you can change =======================
-METHOD = "auto"         # "auto": per day, the alignment (none, field-of-view shift, field-of-
-                        # view shift + rotation, IDPS) whose footprints match best, then
+METHOD = "auto"         # "auto": per day, the alignment (cell search, none, field-of-view
+                        # shift, field-of-view shift + rotation, IDPS) whose footprints match best, then
                         # one-to-one footprint matching; "fov": field-of-view alignment only;
                         # "idps": IDPS longitudinal registration only.
 MANUAL_ALIGN = False    # True: a window opens for every later day to align it by hand
                         # (starting from the automatic choice); saved in
                         # <mouse>_alignment-manual.csv and reused on later runs
+MAX_SHIFT = 30          # automatic cell search: largest shift tried (px of the cell set)
+MAX_ROTATION = 5        # automatic cell search: largest rotation tried (deg)
+MAX_STRETCH = 0.05      # automatic cell search: largest stretch / squeeze in x and in y
+                        # (0.05 = 5%; 0 = none). A stretch must add real overlap to be used
 MIN_CORRELATION = 0.5   # minimum footprint correlation for two cells to match
 MAX_DISTANCE = 8        # "fov": max. centroid distance (px of the cell set) for a match
 WEAK_NCC = 0.7          # matches below this are marked "?" (weak) in the figure and table
@@ -110,7 +117,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 # the settings above, kept so a second run in the same console starts from them again
 DEFAULTS = dict(MIN_CORRELATION=MIN_CORRELATION, WEAK_NCC=WEAK_NCC, METHOD=METHOD,
-                MAX_DISTANCE=MAX_DISTANCE, MANUAL_ALIGN=MANUAL_ALIGN,
+                MAX_DISTANCE=MAX_DISTANCE, MANUAL_ALIGN=MANUAL_ALIGN, MAX_SHIFT=MAX_SHIFT,
+                MAX_ROTATION=MAX_ROTATION, MAX_STRETCH=MAX_STRETCH,
                 INCLUDE_REJECTED=INCLUDE_REJECTED)
 LAST_METHOD = "fov"
 IGNORE_MANUAL = False
@@ -357,34 +365,114 @@ def write_manual(path, days, saved):
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["day", "reference_day", "shift_x_px", "shift_y_px", "rotation_deg",
-                    "a00", "a01", "t0", "a10", "a11", "t1"])
+                    "stretch_x_pct", "stretch_y_pct", "a00", "a01", "t0", "a10", "a11", "t1"])
         for day, _, _ in days[1:]:
             if day in saved:
                 W = saved[day]
-                dx, dy, ang = matrix_to_params(W, days[0][2]["imgs"][0].shape)
-                w.writerow([day, days[0][0], f"{dx:.3f}", f"{dy:.3f}", f"{ang:.3f}"]
+                dx, dy, ang, sx, sy = matrix_to_params(W, days[0][2]["imgs"][0].shape)
+                w.writerow([day, days[0][0], f"{dx:.3f}", f"{dy:.3f}", f"{ang:.3f}",
+                            f"{100 * (sx - 1):.2f}", f"{100 * (sy - 1):.2f}"]
                            + [f"{x:.6g}" for x in np.ravel(W)])
     log.info("  saved %s", os.path.basename(path))
 
 
-def params_to_matrix(dx, dy, ang, shape):
-    """Rotation by ang degrees about the image centre, then a shift (dx, dy): the 2x3 matrix
-    mapping first-day pixel coordinates to the other day's (as cv2 WARP_INVERSE_MAP uses)."""
+def params_to_matrix(dx, dy, ang, shape, sx=1.0, sy=1.0):
+    """Stretch (sx, sy) and rotation by ang degrees about the image centre, then a shift
+    (dx, dy): the 2x3 matrix mapping first-day pixel coordinates to the other day's (as cv2
+    WARP_INVERSE_MAP uses)."""
     h, w = shape
     c = np.array([(w - 1) / 2, (h - 1) / 2])
     t = np.radians(ang)
-    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
-    return np.hstack([R, (c - R @ c + [dx, dy]).reshape(2, 1)]).astype(np.float32)
+    A = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]]) @ np.diag([sx, sy])
+    return np.hstack([A, (c - A @ c + [dx, dy]).reshape(2, 1)]).astype(np.float32)
 
 
 def matrix_to_params(W, shape):
     h, w = shape
     c = np.array([(w - 1) / 2, (h - 1) / 2])
+    W = np.asarray(W, float)
     ang = np.degrees(np.arctan2(W[1, 0], W[0, 0]))
-    t = np.radians(ang)
-    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
-    dx, dy = np.asarray(W)[:, 2] - (c - R @ c)
-    return float(dx), float(dy), float(ang)
+    sx, sy = np.hypot(W[0, 0], W[1, 0]), np.hypot(W[0, 1], W[1, 1])
+    A = W[:, :2]
+    dx, dy = W[:, 2] - (c - A @ c)
+    return float(dx), float(dy), float(ang), float(sx), float(sy)
+
+
+def describe(W, shape):
+    dx, dy, ang, sx, sy = matrix_to_params(W, shape)
+    out = f"shift ({dx:.1f}, {dy:.1f}) px, rotation {ang:.2f} deg"
+    if abs(sx - 1) > 5e-4 or abs(sy - 1) > 5e-4:
+        out += f", stretch x {100 * (sx - 1):+.1f}% y {100 * (sy - 1):+.1f}%"
+    return out
+
+
+def cell_search(days, k):
+    """Search shift (up to MAX_SHIFT px), rotation (up to MAX_ROTATION deg) and stretch in x
+    and y (up to MAX_STRETCH) for the alignment of day k under which the most footprints
+    overlap the first day's. Coarse: cross-correlation of the footprint maps for every
+    shift, at rotations 0.5 deg apart; fine: pattern search on the footprint match score,
+    from the best coarse candidates."""
+    import cv2
+    from scipy.signal import fftconvolve
+    from scipy.ndimage import maximum_filter
+    shape = days[0][2]["imgs"][0].shape
+    H, Wd = shape
+    A = footprint_map(days[0][2]).astype(np.float32)[:H, :Wd]
+    B = footprint_map(days[k][2]).astype(np.float32)
+    S = int(MAX_SHIFT)
+    coarse = []
+    for ang in np.arange(-MAX_ROTATION, MAX_ROTATION + 1e-6, 0.5):
+        B0 = cv2.warpAffine(B, params_to_matrix(0, 0, ang, shape), (Wd, H),
+                            flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP)
+        cc = fftconvolve(B0, A[::-1, ::-1], mode="full")[H - 1 - S:H + S, Wd - 1 - S:Wd + S]
+        peaks = (cc == maximum_filter(cc, size=5)) & (cc > 0)
+        for i, j in zip(*np.nonzero(peaks)):
+            coarse.append((cc[i, j], ang, j - S, i - S))      # value, angle, shift x, y
+    coarse.sort(key=lambda x: -x[0])
+    t = np.radians
+
+    def to_params(ang, sxs, sys_):
+        R = np.array([[np.cos(t(ang)), -np.sin(t(ang))], [np.sin(t(ang)), np.cos(t(ang))]])
+        dx, dy = R @ [sxs, sys_]
+        return np.array([dx, dy, ang, 1.0, 1.0])
+
+    lo = np.array([-S, -S, -MAX_ROTATION, 1 - MAX_STRETCH, 1 - MAX_STRETCH])
+    hi = np.array([S, S, MAX_ROTATION, 1 + MAX_STRETCH, 1 + MAX_STRETCH])
+    cache = {}
+
+    def f(q):
+        key = tuple(np.round(q, 4))
+        if key not in cache:
+            sc, n = footprint_score(days, k, params_to_matrix(q[0], q[1], q[2], shape, q[3], q[4]))
+            # a small cost for stretch, so it is only used when it adds real overlap
+            cache[key] = (sc - 2.0 * (abs(q[3] - 1) + abs(q[4] - 1)), sc, n)
+        return cache[key]
+
+    starts = [to_params(a, x, y) for _, a, x, y in coarse[:15]]
+    starts.sort(key=lambda q: -f(q)[0])
+    best = None
+    for p in starts[:4]:
+        steps = np.array([2.0, 2.0, 0.5, 0.01, 0.01]) * ([1, 1, 1, 1, 1] if MAX_STRETCH > 0
+                                                      else [1, 1, 1, 0, 0])
+        v = f(p)
+        while steps[0] >= 0.25:
+            moved = False
+            for i in range(5):
+                if not steps[i]:
+                    continue
+                for sgn in (1, -1):
+                    q = p.copy()
+                    q[i] = np.clip(q[i] + sgn * steps[i], lo[i], hi[i])
+                    w = f(q)
+                    if w[0] > v[0] + 1e-9:
+                        p, v, moved = q, w, True
+                        break
+            if not moved:
+                steps = steps / 2
+        if best is None or v[0] > best[1][0]:
+            best = (p, v)
+    p, v = best
+    return params_to_matrix(p[0], p[1], p[2], shape, p[3], p[4])
 
 
 class ManualAligner:
@@ -413,9 +501,10 @@ class ManualAligner:
         d0, dk = self.days[0][0], self.days[self.k][0]
         win.title(f"Align {self.mouse} {dk} to {d0}")
         win.attributes("-topmost", True)
-        dx0, dy0, a0 = matrix_to_params(self.start[1], self.shape)
+        dx0, dy0, a0, sx0, sy0 = matrix_to_params(self.start[1], self.shape)
         self.vars = {n: tk.DoubleVar(win, value=round(v, 2)) for n, v in
-                     (("dx", dx0), ("dy", dy0), ("ang", a0))}
+                     (("dx", dx0), ("dy", dy0), ("ang", a0), ("sx", 100 * (sx0 - 1)),
+                      ("sy", 100 * (sy0 - 1)))}
         self.view = tk.StringVar(win, value="both")
         top = ttk.Frame(win, padding=6)
         top.pack(fill="x")
@@ -432,7 +521,8 @@ class ManualAligner:
         bar = ttk.Frame(win, padding=6)
         bar.pack(fill="x")
         for n, lab, step in (("dx", "shift x (px)", 0.25), ("dy", "shift y (px)", 0.25),
-                             ("ang", "rotation (deg)", 0.1)):
+                             ("ang", "rotation (deg)", 0.1), ("sx", "stretch x (%)", 0.5),
+                             ("sy", "stretch y (%)", 0.5)):
             ttk.Label(bar, text=lab).pack(side="left", padx=(8, 2))
             sb = ttk.Spinbox(bar, from_=-200, to=200, increment=step, width=7,
                              textvariable=self.vars[n], command=self.draw)
@@ -481,17 +571,18 @@ class ManualAligner:
         return result.get("W")
 
     def use(self, W):
-        dx, dy, a = matrix_to_params(W, self.shape)
-        for n, v in (("dx", dx), ("dy", dy), ("ang", a)):
+        dx, dy, a, sx, sy = matrix_to_params(W, self.shape)
+        for n, v in (("dx", dx), ("dy", dy), ("ang", a), ("sx", 100 * (sx - 1)),
+                     ("sy", 100 * (sy - 1))):
             self.vars[n].set(round(v, 2))
         self.draw()
 
     def matrix(self):
         try:
-            v = [float(self.vars[n].get()) for n in ("dx", "dy", "ang")]
+            v = [float(self.vars[n].get()) for n in ("dx", "dy", "ang", "sx", "sy")]
         except Exception:
-            v = [0.0, 0.0, 0.0]
-        return params_to_matrix(*v, self.shape)
+            v = [0.0] * 5
+        return params_to_matrix(v[0], v[1], v[2], self.shape, 1 + v[3] / 100, 1 + v[4] / 100)
 
     def draw(self):
         import cv2
@@ -579,6 +670,10 @@ def register_fov(days, mouse, out_dir, method="fov"):
                 raise
             log.warning("  %s: field-of-view alignment failed (%s)", day, " ".join(str(e).split()))
         if method == "auto":
+            try:
+                cands.insert(0, ("cell search", cell_search(days, k)))
+            except Exception as e:
+                log.warning("  %s: cell search failed (%s)", day, " ".join(str(e).split()))
             cands.append(("none", np.array([[1, 0, 0], [0, 1, 0]], np.float32)))
             if idps is not None:
                 cands.append(("IDPS", idps[k]))
@@ -604,8 +699,7 @@ def register_fov(days, mouse, out_dir, method="fov"):
             name = cands[0][0]
             W = cands[0][1]
             npair = None
-        ang = np.degrees(np.arctan2(W[1, 0], W[0, 0]))
-        notes.append(f"{day}: {name}, shift ({W[0, 2]:.1f}, {W[1, 2]:.1f}) px, rotation {ang:.2f} deg")
+        notes.append(f"{day}: {name}, {describe(W, (H, Wd))}")
         log.info("  %s aligned to %s: %s", day, days[0][0], notes[-1].split(": ", 1)[1])
         mats.append(W)
         a, b = highpass(ref), highpass(fov_small(D))
@@ -943,6 +1037,7 @@ def track_mouse(mouse, sessions, out_dir, min_days):
 
 
 def main(argv=None):
+    global MAX_SHIFT, MAX_ROTATION, MAX_STRETCH
     global MIN_CORRELATION, WEAK_NCC, INCLUDE_REJECTED, METHOD, MAX_DISTANCE, MANUAL_ALIGN, \
         IGNORE_MANUAL, UI
     globals().update(DEFAULTS)
@@ -960,6 +1055,12 @@ def main(argv=None):
                    help="auto: best of field-of-view / IDPS / no alignment per day")
     p.add_argument("--max-distance", type=float, default=MAX_DISTANCE,
                    help="fov: max. centroid distance (cell-set px) for a match")
+    p.add_argument("--max-shift", type=float, default=MAX_SHIFT,
+                   help="cell search: largest shift (cell-set px)")
+    p.add_argument("--max-rotation", type=float, default=MAX_ROTATION,
+                   help="cell search: largest rotation (deg)")
+    p.add_argument("--max-stretch", type=float, default=MAX_STRETCH,
+                   help="cell search: largest stretch in x and y (0.05 = 5%%; 0 = none)")
     p.add_argument("--manual", action="store_true", default=MANUAL_ALIGN,
                    help="align every later day by hand in a window")
     p.add_argument("--ignore-manual", action="store_true",
@@ -971,6 +1072,7 @@ def main(argv=None):
     INCLUDE_REJECTED = a.include_rejected
     METHOD, MAX_DISTANCE = a.method, a.max_distance
     MANUAL_ALIGN, IGNORE_MANUAL = a.manual, a.ignore_manual
+    MAX_SHIFT, MAX_ROTATION, MAX_STRETCH = a.max_shift, a.max_rotation, a.max_stretch
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
     ui = None
