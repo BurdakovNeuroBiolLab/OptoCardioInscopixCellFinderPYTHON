@@ -260,13 +260,30 @@ about 30 minutes on the lab PC (32 cores).
 
 Settings at the top of the script (edit and save before running):
 
-- `AUTO_ACCEPT_REJECT`, `NUM_COMPONENTS` (1), `MIN_CELL_SIZE` (0), `MIN_SNR` (3):
-  a cell is accepted only if its ROI is one piece, it is larger than the
-  minimum size and its SNR is above `MIN_SNR`. Otherwise its status is
-  `rejected`; it stays in the exports, and `plot_cellmap_and_traces.m` draws it
-  grey with no trace. SNR comes from the detected events, so a cell with no
-  events has SNR 0 and fails any SNR test, even `MIN_SNR = 0`; set a test to
-  `None` to drop it, or `AUTO_ACCEPT_REJECT = False` to skip the step.
+- `REQUIRE_IN_NAME` (`"PP-BP-MC-DFF"`): CNMFe only runs on movies whose file
+  name contains this, so it is never run on a raw or half-processed movie.
+  Others are reported and skipped. `""` allows any DF/F movie.
+- `ED_THRESHOLD` (3), `ED_TAU` (0.2 s): event detection. A transient counts as
+  an event above `ED_THRESHOLD` median absolute deviations of its trace.
+- `AUTO_ACCEPT_REJECT`, `NUM_COMPONENTS` (1), `MIN_CELL_SIZE` (0),
+  `MIN_SNR` (2.75): a cell is accepted only if its ROI is one piece, it is
+  larger than the minimum size and its SNR is above `MIN_SNR`. Otherwise its
+  status is `rejected`; it stays in the exports, and
+  `plot_cellmap_and_traces.m` draws it grey with no trace. Set a test to `None`
+  to drop it, or `AUTO_ACCEPT_REJECT = False` to skip the step.
+
+  IDPS computes SNR as the median amplitude of the detected events divided by
+  the MAD of the trace, so it depends on `ED_THRESHOLD`, and the two settings
+  have to be chosen together. With `ED_THRESHOLD = 5` every event is at least
+  5 MAD by construction, so `MIN_SNR = 3` only asks whether the cell has any
+  event at all, and a cell whose transients never reach 5 MAD is rejected
+  however clean its trace looks. With `ED_THRESHOLD = 3` the test is a real one
+  about transient size and the cutoff belongs just below 3. On the test data
+  (397 cells, 18 recordings) threshold 5 with SNR > 3 accepts 163, threshold 3
+  with SNR > 3 accepts 127, and threshold 3 with SNR > 2.75 accepts 227;
+  below about 2.5 it accepts nearly every cell that has an event.
+  `isx_batch_process.py` (the full pipeline) has the same defaults, so
+  `--ed-threshold 3` and `--min-snr 2.75` need not be given.
 - `CELLMAP_BACKGROUND` (`"standard_deviation"`): two cell maps are saved,
   `<name>_cnmfe_cellmap.tif` (the cells only, black elsewhere) and
   `<name>_cnmfe_cellmap-fov.tif` (the same outlines on this projection of the
@@ -348,6 +365,18 @@ number of cells that pair up updates as you go. Accepted alignments are saved
 in `<mouse>_alignment-manual.csv` and reused on later runs (`--manual` opens
 the window again, `--ignore-manual` ignores the file).
 
+Cells that sit on top of each other (`MIN_SEPARATION`, `--min-separation`):
+the median cell diameter is taken over every cell of every day of that mouse
+(the props `Size`), and within each day any cell whose footprint centre is
+closer than `MIN_SEPARATION` x that median (0.25, so about 2.2 px at binning 2)
+to a better cell is left out of the tracking. "Better" is `cell_quality.py`'s
+score: log(1 + trace SNR), minus penalties for an ROI in several pieces and for
+an unusual size, plus the accept / reject decision. The log and the figure
+titles say how many were dropped. This is the rule `isx_cnmfe_dff.py` already
+applies to its exports, but over all days at once and over rejected cells too,
+so it usually finds only a few more; raise it to about 0.5 to merge ROIs that
+merely overlap.
+
 `--include-rejected` (or `INCLUDE_REJECTED = True`) registers and tracks the
 rejected cells too; they are drawn dashed and marked "(rejected)", and
 `<mouse>_tracked_cells.csv` gives each cell's status on each day. When a
@@ -375,7 +404,9 @@ before to 1000 ms after the 500 ms train:
   that cell was rejected on that day;
 * **B** a heatmap, one row per tracked cell (accepted first, then rejected),
   of its average response to that column's trains, baseline subtracted;
-* **C** the average over the cells (mean +- SEM);
+* **C** the average over the cells accepted on that day and, in the row below,
+  over the rejected ones; each panel also draws its own cells thin in the ROI
+  colours behind the mean;
 * **D** heart rate, pupil and running, every train thin and the average thick.
 
 The heart rate is `60 / interval` from the R peaks, not `hrDS` of the merge:

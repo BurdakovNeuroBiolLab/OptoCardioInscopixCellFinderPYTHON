@@ -92,6 +92,9 @@ MAX_SHIFT = 30          # automatic cell search: largest shift tried (px of the 
 MAX_ROTATION = 5        # automatic cell search: largest rotation tried (deg)
 MAX_STRETCH = 0.05      # automatic cell search: largest stretch / squeeze in x and in y
                         # (0.05 = 5%; 0 = none). A stretch must add real overlap to be used
+MIN_SEPARATION = 0.25   # two cells closer than this x the median cell diameter (over every
+                        # cell of every day of the mouse) are taken to be the same cell:
+                        # only the best of them is tracked. 0 = keep every cell
 MIN_CORRELATION = 0.5   # minimum footprint correlation for two cells to match
 MAX_DISTANCE = 8        # "fov": max. centroid distance (px of the cell set) for a match
 WEAK_NCC = 0.7          # matches below this are marked "?" (weak) in the figure and table
@@ -119,6 +122,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = dict(MIN_CORRELATION=MIN_CORRELATION, WEAK_NCC=WEAK_NCC, METHOD=METHOD,
                 MAX_DISTANCE=MAX_DISTANCE, MANUAL_ALIGN=MANUAL_ALIGN, MAX_SHIFT=MAX_SHIFT,
                 MAX_ROTATION=MAX_ROTATION, MAX_STRETCH=MAX_STRETCH,
+                MIN_SEPARATION=MIN_SEPARATION,
                 INCLUDE_REJECTED=INCLUDE_REJECTED)
 LAST_METHOD = "fov"
 IGNORE_MANUAL = False
@@ -175,11 +179,12 @@ def find_sessions(root, day_regex):
 
 
 # ---------------------------------------------------------------- loading one day
-def read_props_status(path):
+def read_props(path):
+    """{cell name: props row} from the exported _celltrace-props.csv."""
     if not os.path.exists(path):
         return {}
     with open(path, newline="") as f:
-        return {r["Name"].strip(): r["Status"].strip()
+        return {r["Name"].strip(): {k.strip(): (v or "").strip() for k, v in r.items() if k}
                 for r in csv.DictReader(f, skipinitialspace=True)}
 
 
@@ -210,12 +215,14 @@ def clean_fov(path):
 def load_day(files):
     cs = isx.CellSet.read(files["cellset"])
     names = [cs.get_cell_name(i) for i in range(cs.num_cells)]
-    props = read_props_status(files["props"])
-    status = [props.get(n, cs.get_cell_status(i)) for i, n in enumerate(names)]
+    props = read_props(files["props"])
+    status = [props.get(n, {}).get("Status") or cs.get_cell_status(i)
+              for i, n in enumerate(names)]
     imgs = [cs.get_cell_image_data(i).astype(float) for i in range(cs.num_cells)]
     fov = clean_fov(files["fov"]) if files["fov"] else np.max(imgs, axis=0)
     t, traces = read_traces(files["traces"])
-    return dict(names=names, status=status, imgs=imgs, fov=fov,
+    return dict(names=names, status=status, imgs=imgs, fov=fov, props=props,
+                use=[True] * len(names), drop={},
                 scale=fov.shape[1] / imgs[0].shape[1], t=t, traces=traces,
                 beh=load_behaviour(files["traces"]) if SHOW_BEHAVIOUR else None)
 
@@ -244,6 +251,99 @@ def load_behaviour(traces_csv):
 
 
 # ---------------------------------------------------------------- registration
+def use_cell(D, i):
+    """Is cell i of this day tracked? (not dropped as the same cell as a better one, and
+    accepted unless INCLUDE_REJECTED)."""
+    return D["use"][i] and (D["status"][i] == "accepted" or INCLUDE_REJECTED)
+
+
+def _num(v, default):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def cell_geometry(D):
+    """(centroid x, centroid y, diameter) of every cell, in cell-set pixels. The centroid is
+    the footprint's centre of mass, as in the day-to-day matching; the props CentroidX / Y
+    are whole pixels, too coarse for a threshold of about two pixels. The diameter is the
+    props Size, else the circle of the same area as the footprint."""
+    from scipy import ndimage
+    cx, cy, dia = [], [], []
+    for i, n in enumerate(D["names"]):
+        r = D["props"].get(n, {})
+        im = np.clip(D["imgs"][i].astype(float), 0, None)
+        y, x = ndimage.center_of_mass(im) if im.any() else (np.nan, np.nan)
+        d = _num(r.get("Size"), np.nan)
+        if not np.isfinite(d):
+            d = 2 * np.sqrt((im > 0.35 * (im.max() or 1)).sum() / np.pi)
+        cx.append(x); cy.append(y); dia.append(d)
+    return np.array(cx), np.array(cy), np.array(dia)
+
+
+def cell_score(D):
+    """How good each cell is, for choosing between cells that sit on top of each other:
+    cell_quality's score (log(1 + trace SNR), penalties for several ROI pieces and for an
+    unusual size, plus the accept / reject decision)."""
+    cols = [D["traces"].get(n) for n in D["names"]]
+    if not cols or any(c is None for c in cols):
+        return np.zeros(len(D["names"]))
+    X = np.nan_to_num(np.column_stack(cols).astype(float), nan=0.0, posinf=0.0, neginf=0.0)
+    if X.shape[0] < 10:
+        return np.zeros(len(D["names"]))
+    try:
+        from cell_quality import cell_scores
+    except ImportError:
+        log.warning("  cell_quality.py not found; cells are ranked by trace amplitude")
+        return X.std(axis=0)
+    size = [_num(D["props"].get(n, {}).get("Size"), np.nan) for n in D["names"]]
+    ncomp = [_num(D["props"].get(n, {}).get("NumComponents"), 1) for n in D["names"]]
+    return cell_scores(X, D["status"], size, ncomp)[0]
+
+
+def drop_close_cells(mouse, days):
+    """Median cell diameter over every cell of every day; then, within each day, of any
+    group of cells whose centroids are closer than MIN_SEPARATION x that median only the
+    best (cell_score) is kept and the others are left out of the tracking.
+    Returns (median diameter, number dropped)."""
+    if MIN_SEPARATION <= 0:
+        return np.nan, 0
+    geo = [cell_geometry(D) for _, _, D in days]
+    dia = np.concatenate([g[2] for g in geo])
+    dia = dia[np.isfinite(dia) & (dia > 0)]
+    if not dia.size:
+        log.warning("  %s: no cell diameters; close cells not dropped", mouse)
+        return np.nan, 0
+    med = float(np.median(dia))
+    thr = MIN_SEPARATION * med
+    log.info("  median cell diameter %.2f px (%d cells, %d days); cells closer than %.2f px "
+             "(%g x) are one cell", med, dia.size, len(days), thr, MIN_SEPARATION)
+    n_drop = 0
+    for (day, files, D), (cx, cy, _) in zip(days, geo):
+        score = cell_score(D)
+        kept = []
+        for i in np.argsort(-score, kind="stable"):
+            i = int(i)
+            if not (INCLUDE_REJECTED or D["status"][i] == "accepted"):
+                continue
+            near = [k for k in kept if np.hypot(cx[i] - cx[k], cy[i] - cy[k]) < thr] \
+                if np.isfinite(cx[i]) and np.isfinite(cy[i]) else []
+            if near:
+                k = near[0]
+                D["use"][i], D["drop"][i] = False, k
+                n_drop += 1
+                log.info("    %s %s (%s) dropped: %.2f px from %s (%s), score %.2f vs %.2f",
+                         day, D["names"][i], D["status"][i],
+                         np.hypot(cx[i] - cx[k], cy[i] - cy[k]), D["names"][k],
+                         D["status"][k], score[i], score[k])
+            else:
+                kept.append(i)
+    if n_drop:
+        log.info("  %s: %d cell(s) dropped as the same cell as a better one", mouse, n_drop)
+    return med, n_drop
+
+
 def register(days, work):
     """Run the IDPS longitudinal registration on the days' cell sets, with the accepted /
     rejected status from the props CSV (it includes the duplicate rejections).
@@ -255,7 +355,9 @@ def register(days, work):
         try:
             cs = isx.CellSet.read(p, read_only=False)
             for i, s in enumerate(D["status"]):
-                if INCLUDE_REJECTED:
+                if not D["use"][i]:
+                    s = "rejected"          # dropped as the same cell as a better one
+                elif INCLUDE_REJECTED:
                     s = "accepted"          # register every cell
                 if cs.get_cell_status(i) != s:
                     cs.set_cell_status(i, s)
@@ -331,7 +433,7 @@ def footprint_score(days, k, W):
         D = days[kk][2]
         out = []
         for i, img in enumerate(D["imgs"]):
-            if not (D["status"][i] == "accepted" or INCLUDE_REJECTED):
+            if not use_cell(D, i):
                 continue
             img = img.astype(np.float32)
             if M is not None:
@@ -614,7 +716,7 @@ def norm01(a):
 def footprint_map(D):
     """Max of the (normalised) footprints of the cells used."""
     imgs = [im / (im.max() or 1) for i, im in enumerate(D["imgs"])
-            if D["status"][i] == "accepted" or INCLUDE_REJECTED]
+            if use_cell(D, i)]
     return np.max(imgs, axis=0) if imgs else np.zeros(D["imgs"][0].shape)
 
 
@@ -716,7 +818,7 @@ def register_fov(days, mouse, out_dir, method="fov"):
         return img / (np.linalg.norm(img) or 1)
 
     def used(D, i):
-        return D["status"][i] == "accepted" or INCLUDE_REJECTED
+        return use_cell(D, i)
 
     globals_ = []        # each: {"fp": footprint, "c": centroid, "days": {k: (i, ncc, dist)}}
     for k, (day, files, D) in enumerate(days):
@@ -824,15 +926,15 @@ def plot(mouse, days, cells, out_png):
                               fov_h + row_h * rows + sum(beh_h) + 0.8))
     gs = GridSpec(1 + rows + len(beh_h), nd, figure=fig,
                   height_ratios=[fov_h] + [row_h] * rows + beh_h, hspace=0.35, wspace=0.08)
-    used = lambda s: s == "accepted" or INCLUDE_REJECTED  # noqa: E731
+    used = use_cell
     t_max = max((D["t"][-1] for _, _, D in days if D["t"] is not None), default=1)
     for c, (day, files, D) in enumerate(days):
         ax = fig.add_subplot(gs[0, c])
         lo, hi = np.percentile(D["fov"], (1, 99.7))
         ax.imshow(D["fov"], cmap="gray", vmin=lo, vmax=hi)
         mine = {cell[c][0] for cell in cells if c in cell}
-        for i, s in enumerate(D["status"]):
-            if used(s) and i not in mine:
+        for i in range(len(D["status"])):
+            if used(D, i) and i not in mine:
                 outline(ax, D["imgs"][i], D["scale"], "k", 1.8)
                 outline(ax, D["imgs"][i], D["scale"], "w", 1.0, (0, (3, 2)))
         for k, cell in enumerate(cells):
@@ -845,9 +947,12 @@ def plot(mouse, days, cells, out_png):
             ax.text(cx * D["scale"] + 9, cy * D["scale"] - 9,
                     f"{k + 1}{'?' if cell['min_ncc'] < WEAK_NCC else ''}",
                     color=col[k], fontsize=10, fontweight="bold")
-        n_acc = sum(s == "accepted" for s in D["status"])
-        what = (f"{n_acc} accepted + {len(D['status']) - n_acc} rejected" if INCLUDE_REJECTED
+        keep = [i for i in range(len(D["status"])) if used(D, i)]
+        n_acc = sum(D["status"][i] == "accepted" for i in keep)
+        what = (f"{n_acc} accepted + {len(keep) - n_acc} rejected" if INCLUDE_REJECTED
                 else f"{n_acc} accepted")
+        if len(keep) < len(D["status"]):
+            what += f", {len(D['status']) - len(keep)} dropped"
         ax.set_title(f"{mouse} {day}: {what}, {len(mine)} tracked", fontsize=11)
         ax.set_axis_off()
 
@@ -976,6 +1081,7 @@ def track_mouse(mouse, sessions, out_dir, min_days):
         return f"skipped: {len(days)} day(s) with a cell set"
     label = ", ".join(d for d, _, _ in days)
     log.info("%s: %d days (%s)", mouse, len(days), label)
+    drop_close_cells(mouse, days)
     os.makedirs(out_dir, exist_ok=True)
     method = METHOD
     if method in ("fov", "auto") and not all(files["fov"] for _, files, _ in days):
@@ -1037,7 +1143,7 @@ def track_mouse(mouse, sessions, out_dir, min_days):
 
 
 def main(argv=None):
-    global MAX_SHIFT, MAX_ROTATION, MAX_STRETCH
+    global MAX_SHIFT, MAX_ROTATION, MAX_STRETCH, MIN_SEPARATION
     global MIN_CORRELATION, WEAK_NCC, INCLUDE_REJECTED, METHOD, MAX_DISTANCE, MANUAL_ALIGN, \
         IGNORE_MANUAL, UI
     globals().update(DEFAULTS)
@@ -1055,6 +1161,8 @@ def main(argv=None):
                    help="auto: best of field-of-view / IDPS / no alignment per day")
     p.add_argument("--max-distance", type=float, default=MAX_DISTANCE,
                    help="fov: max. centroid distance (cell-set px) for a match")
+    p.add_argument("--min-separation", type=float, default=MIN_SEPARATION,
+                   help="cells closer than this x the median cell diameter are one cell")
     p.add_argument("--max-shift", type=float, default=MAX_SHIFT,
                    help="cell search: largest shift (cell-set px)")
     p.add_argument("--max-rotation", type=float, default=MAX_ROTATION,
@@ -1073,6 +1181,7 @@ def main(argv=None):
     METHOD, MAX_DISTANCE = a.method, a.max_distance
     MANUAL_ALIGN, IGNORE_MANUAL = a.manual, a.ignore_manual
     MAX_SHIFT, MAX_ROTATION, MAX_STRETCH = a.max_shift, a.max_rotation, a.max_stretch
+    MIN_SEPARATION = a.min_separation
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
     ui = None

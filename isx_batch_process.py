@@ -152,7 +152,7 @@ class Params:
     output_unit_type: str = "df_over_noise"
 
     # Event detection
-    ed_threshold: float = 5.0                    # in median absolute deviations
+    ed_threshold: float = 3.0                    # in median absolute deviations
     ed_tau: float = 0.2                          # seconds
     ed_event_time_ref: str = "beginning"
     ed_ignore_negative_transients: bool = True
@@ -160,7 +160,11 @@ class Params:
 
     # Auto accept/reject
     accept_filters: List[Tuple[str, str, float]] = field(
-        default_factory=lambda: [("# Comps", "=", 1), ("Cell Size", ">", 0), ("SNR", ">", 3)]
+        # IDPS SNR = median event amplitude / trace MAD, so it depends on ed_threshold:
+        # at 5 MAD every event is >= 5 MAD and "SNR > 3" only asks whether the cell has any
+        # event, at 3 MAD it is a real test of transient size and the cutoff belongs just
+        # below 3. Keep the two in step if you change either.
+        default_factory=lambda: [("# Comps", "=", 1), ("Cell Size", ">", 0), ("SNR", ">", 2.75)]
     )
 
     # Duplicate ROIs (applied to the exported CSVs, see cell_quality.py)
@@ -658,7 +662,8 @@ def parse_args(argv=None):
     g.add_argument("--num-threads", type=int, default=d.num_threads, help="CNMFe")
     g.add_argument("--ed-threshold", type=float, default=d.ed_threshold)
     g.add_argument("--ed-tau", type=float, default=d.ed_tau)
-    g.add_argument("--min-snr", type=float, default=3.0, help="auto accept/reject SNR cutoff")
+    g.add_argument("--min-snr", type=float, default=2.75,
+                   help="auto accept/reject SNR cutoff")
     g.add_argument("--time-ref", choices=["start", "unix", "tsc"], default=d.export_time_ref)
     return p.parse_args(argv)
 

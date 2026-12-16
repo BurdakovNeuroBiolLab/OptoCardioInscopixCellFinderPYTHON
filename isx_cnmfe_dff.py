@@ -63,12 +63,24 @@ Examples
 # Auto accept/reject, run after CNMFe and event detection. A cell is accepted only if it
 # passes all three tests; otherwise its Status in _cnmfe_celltrace-props.csv is
 # "rejected" (it stays in the exports; plot_cellmap_and_traces.m draws it grey).
+REQUIRE_IN_NAME = "PP-BP-MC-DFF"   # CNMFe only runs on movies whose file name contains
+                            # this, so it is never run on a raw or half-processed movie.
+                            # Others are reported and skipped. "" = any DF/F movie.
+ED_THRESHOLD = 3            # event detection: a transient counts as an event above this
+                            # many median absolute deviations of the trace. IDPS computes
+                            # SNR from the events, so a cell with none is rejected by the
+                            # SNR test below: raise this to keep fewer, larger transients.
+ED_TAU = 0.2                # s, decay time of the event model
 AUTO_ACCEPT_REJECT = True   # False: skip this step, so no cell is rejected by it
 NUM_COMPONENTS = 1          # keep cells whose ROI is exactly this many connected pieces
 MIN_CELL_SIZE = 0           # keep cells larger than this (pixels of the CNMFe movie)
-MIN_SNR = 3                 # keep cells with a signal-to-noise ratio above this
-# Set any one of the three to None to drop that test.
-# SNR is computed from the detected events: a cell with no events has SNR 0, so ANY SNR
+MIN_SNR = 2.75              # keep cells with a signal-to-noise ratio above this
+# IDPS computes SNR as the median amplitude of the detected events divided by the MAD of
+# the trace, so it depends on ED_THRESHOLD: with ED_THRESHOLD = 5 every event is at least
+# 5 MAD by construction, so SNR > 3 only asks whether the cell has any event at all, and a
+# cell whose transients never reach 5 MAD is rejected however clean it looks. With
+# ED_THRESHOLD = 3 the test is a real one about transient size, and the cutoff belongs just
+# below 3. Use MIN_SNR = None to keep cells without events.
 # test (even MIN_SNR = 0) rejects it. Use MIN_SNR = None to keep cells without events.
 # Ignored when --config is given (the JSON's accept_filters are used instead).
 # Duplicate ROIs are rejected separately (turn off with --no-duplicate-rejection).
@@ -130,7 +142,12 @@ OWN_SUFFIXES = ("-CNMFE.isxd", "-ED.isxd", "-BIN.isxd", "-PCA-ICA.isxd")  # outp
 def is_dff_movie(path):
     b = os.path.basename(path)
     return (b.lower().endswith(".isxd") and "dff" in b.lower()
-            and not b.endswith(OWN_SUFFIXES))
+            and not b.endswith(OWN_SUFFIXES) and name_allowed(path))
+
+
+def name_allowed(path):
+    """REQUIRE_IN_NAME keeps CNMFe off movies that are not the preprocessed DF/F one."""
+    return not REQUIRE_IN_NAME or REQUIRE_IN_NAME.lower() in os.path.basename(path).lower()
 
 
 def dff_in(folder):
@@ -293,6 +310,10 @@ def projection(movie, work, stat):
 
 def process(movie, out_dir, P, a):
     """Returns a short status for the summary."""
+    if not name_allowed(movie):
+        log.warning("  %s: the file name has no %r; CNMFe not run",
+                    os.path.basename(movie), REQUIRE_IN_NAME)
+        return f"skipped: file name has no {REQUIRE_IN_NAME}"
     name = output_name(movie)
     os.makedirs(out_dir, exist_ok=True)
     for src, dst in rename_old_outputs(movie, out_dir):
@@ -539,6 +560,7 @@ def main(argv=None):
         P = pipeline.params_from_json(a.config)
     else:
         P = pipeline.Params()
+        P.ed_threshold, P.ed_tau = ED_THRESHOLD, ED_TAU
         tests = [("# Comps", "=", NUM_COMPONENTS), ("Cell Size", ">", MIN_CELL_SIZE),
                  ("SNR", ">", MIN_SNR)]
         P.accept_filters = ([(m, o, v) for m, o, v in tests if v is not None]

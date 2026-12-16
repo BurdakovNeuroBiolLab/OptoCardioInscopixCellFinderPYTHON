@@ -10,7 +10,8 @@ second day keep.
   B  heatmap: one row per tracked cell, its average response to the trains of that column
      (baseline = mean of the PRE_S before the train onset subtracted). Cells accepted on that
      day first in numerical order, then the rejected ones (below the white line).
-  C  average of all rows of B (mean +- SEM over cells).
+  C  the average over the cells accepted on that day, and below it over the rejected ones;
+     each panel also shows its own cells thin, in the ROI colours (mean +- SEM over cells).
   D  heart rate: every train in a thin line, the average thick; then pupil and running.
 The laser train (TRAIN_S) is shaded. Window: PRE_S before to TRAIN_S + POST_S after the
 onset of each train.
@@ -154,8 +155,9 @@ def main(argv=None):
     vmax = np.nanpercentile(np.abs(allrows), 99) or 1
 
     # ------------------------------------------------------------ figure
-    fig = plt.figure(figsize=(21, 22))
-    gs = GridSpec(6, 4, figure=fig, height_ratios=[6.6, 0.32 * n + 0.6, 1.5, 1.4, 1.1, 1.1],
+    fig = plt.figure(figsize=(21, 24))
+    gs = GridSpec(7, 4, figure=fig,
+                  height_ratios=[6.6, 0.32 * n + 0.6, 1.3, 1.3, 1.4, 1.1, 1.1],
                   hspace=0.32, wspace=0.22, left=0.05, right=0.93, top=0.95, bottom=0.062)
     fig.suptitle(f"{a.mouse}: responses of the {n} cells tracked across {dnames[0]} and "
                  f"{dnames[1]} to the laser trains ({PRE_S * 1000:.0f} ms before, "
@@ -197,14 +199,11 @@ def main(argv=None):
         lo, hi = np.nanpercentile(vals, (0.5, 99.5))
         pad = 0.05 * (hi - lo or 1)
         return lo - pad, hi + pad
-    means = [np.nanmean(r["rows"], 0) for r in res.values()]
-    sems = [np.nanstd(r["rows"], 0) / np.sqrt(np.sum(np.isfinite(r["rows"][:, 0]))) for r in res.values()]
-    clo = min(np.nanmin(m - s) for m, s in zip(means, sems))
-    chi = max(np.nanmax(m + s) for m, s in zip(means, sems))
-    cpad = 0.08 * (chi - clo or 1)
-    beh_rows = [("hr", "heart rate (bpm, beat by beat)", 3, "#c0392b"),
-                ("pupilDS", "pupil (px)", 4, "#2c7fb8"),
-                ("runDS", "running (a.u.)", 5, "#555555")]
+    clo, chi = np.nanpercentile(allrows, (0.3, 99.7))
+    cpad = 0.1 * (chi - clo or 1)
+    beh_rows = [("hr", "heart rate (bpm, beat by beat)", 4, "#c0392b"),
+                ("pupilDS", "pupil (px)", 5, "#2c7fb8"),
+                ("runDS", "running (a.u.)", 6, "#555555")]
     beh_lim = {key: lim(key) for key, *_ in beh_rows}
 
     tms = tt * 1000
@@ -238,23 +237,34 @@ def main(argv=None):
         if ci == 0:
             ax.set_ylabel("tracked cell")
             ax.text(-0.18, 1.02, "B", transform=ax.transAxes, fontsize=16, fontweight="bold")
-        # C average
-        ax = fig.add_subplot(gs[2, ci])
-        m, s = means[ci], sems[ci]
-        ax.axvspan(0, TRAIN_S * 1000, color=dcol, alpha=0.25, lw=0)
-        ax.fill_between(tms, m - s, m + s, color="k", alpha=0.2, lw=0)
-        ax.plot(tms, m, color="k", lw=1.6)
-        ax.axhline(0, color="0.6", lw=0.6)
-        ax.set_ylim(clo - cpad, chi + cpad)
-        ax.set_xlim(tms[0], tms[-1])
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.tick_params(labelsize=7)
-        ax.set_xticklabels([])
-        if ci == 0:
-            ax.set_ylabel("mean response\n(CNMFe, +-SEM)", fontsize=9)
-            ax.text(-0.18, 1.02, "C", transform=ax.transAxes, fontsize=16, fontweight="bold")
-        ax.text(0.98, 0.95, f"all {np.sum(np.isfinite(r['rows'][:, 0]))} cells", transform=ax.transAxes,
-                ha="right", va="top", fontsize=8)
+        # C the cells accepted on that day, then the rejected ones: each cell thin in its
+        #   ROI colour, the average thick
+        for gi, want in enumerate(("accepted", "rejected")):
+            ax = fig.add_subplot(gs[2 + gi, ci])
+            ax.axvspan(0, TRAIN_S * 1000, color=dcol, alpha=0.25, lw=0)
+            idx = [i for i in range(n)
+                   if (r["status"][i] == "accepted") == (want == "accepted")
+                   and np.isfinite(r["rows"][i, 0])]
+            for i in idx:
+                ax.plot(tms, r["rows"][i], color=col[i], lw=0.7, alpha=0.55)
+            if idx:
+                m = np.nanmean(r["rows"][idx], 0)
+                sem = np.nanstd(r["rows"][idx], 0) / np.sqrt(len(idx))
+                ax.fill_between(tms, m - sem, m + sem, color="k", alpha=0.25, lw=0)
+                ax.plot(tms, m, color="k", lw=2.2)
+            ax.axhline(0, color="0.6", lw=0.6)
+            ax.set_ylim(clo - cpad, chi + cpad)
+            ax.set_xlim(tms[0], tms[-1])
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.tick_params(labelsize=7)
+            ax.set_xticklabels([])
+            ax.text(0.98, 0.95, f"{len(idx)} {want}", transform=ax.transAxes, ha="right",
+                    va="top", fontsize=8)
+            if ci == 0:
+                ax.set_ylabel(f"{want} cells\nmean +-SEM", fontsize=9)
+                if gi == 0:
+                    ax.text(-0.18, 1.02, "C", transform=ax.transAxes, fontsize=16,
+                            fontweight="bold")
         # D behaviour
         for key, label, row, colour in beh_rows:
             ax = fig.add_subplot(gs[row, ci])
@@ -268,16 +278,16 @@ def main(argv=None):
             ax.set_xlim(tms[0], tms[-1])
             ax.spines[["top", "right"]].set_visible(False)
             ax.tick_params(labelsize=7)
-            if row < 5:
+            if row < 6:
                 ax.set_xticklabels([])
             else:
                 ax.set_xlabel("time from train onset (ms)")
             if ci == 0:
                 ax.set_ylabel(label, fontsize=9)
-                if row == 3:
+                if row == 4:
                     ax.text(-0.18, 1.02, "D", transform=ax.transAxes, fontsize=16,
                             fontweight="bold")
-    cax = fig.add_axes([0.945, 0.50, 0.008, 0.17])
+    cax = fig.add_axes([0.945, 0.55, 0.008, 0.16])
     fig.colorbar(im, cax=cax).set_label("response (CNMFe trace,\nbaseline subtracted)", fontsize=8)
     fig.text(0.5, 0.024, "Heart rate is 60 / interval from the R peaks, not the 3 s windowed "
              "hrDS of the merge (that window hides the pacing).", ha="center", fontsize=9,
