@@ -324,9 +324,37 @@ decide a match. The settings (`MIN_CORRELATION`, `WEAK_NCC`, `MIN_DAYS`,
 found on at least 3 days, `--mouse m946` runs one mouse. Started without a
 folder, it opens a folder dialog.
 
+Registration (`METHOD`, `--method`): `auto` (default) aligns each later day to
+the first in four ways (none, a field-of-view shift, a field-of-view shift +
+rotation, and the IDPS transform) and keeps the one under which the footprints
+match best, then pairs cells one to one (footprint correlation >= 0.5, within
+`MAX_DISTANCE` px). Neither image alone is always right: the tissue can move
+against the lens edge between sessions (the field of view then misleads), and
+with few cells the IDPS alignment can fail. `<mouse>_fov-alignment.png` shows
+the alignment used. `fov` and `idps` use one method only.
+
+Align by hand with `--manual` (or `MANUAL_ALIGN = True`; started from the
+dialog, it asks): for every later day a window shows the first day (magenta)
+over that day (green) as field of view, cell footprints or both. Shift and
+rotate with the boxes, the arrow keys (1 px, Shift 0.25 px) and `,` / `.`
+(0.1 deg, Shift 1 deg), or start from one of the automatic alignments; the
+number of cells that pair up updates as you go. Accepted alignments are saved
+in `<mouse>_alignment-manual.csv` and reused on later runs (`--manual` opens
+the window again, `--ignore-manual` ignores the file).
+
+`--include-rejected` (or `INCLUDE_REJECTED = True`) registers and tracks the
+rejected cells too; they are drawn dashed and marked "(rejected)", and
+`<mouse>_tracked_cells.csv` gives each cell's status on each day. When a
+recording has been merged with HEKA and pupil
+(`A_Parent_Align_Heka_Pupil_Inscopix.py`, `<traces>_hekaAligned.mat`), its
+column ends with the heart rate (with the method of the merge, e.g.
+nikMattia) and the laser trains, each shaded keep (green), misfire (orange) or
+reject (red).
+
 ```
 python track_cells_across_days.py
 python track_cells_across_days.py testData/m946
+python track_cells_across_days.py testData --include-rejected --manual
 python track_cells_across_days.py "P:/.../Expt1_Opto_15Hz_intermittent_30s" --mouse m946 --min-days 3
 ```
 
