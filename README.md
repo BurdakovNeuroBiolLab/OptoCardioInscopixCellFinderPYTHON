@@ -24,6 +24,7 @@ All files are in this folder and must stay together.
 | `isx_cnmfe_dff.py` | CNMFe only, on existing DF/F `.isxd` movies, with the same exports |
 | `track_cells_across_days.py` | Tracks each mouse's CNMFe cells across days (IDPS longitudinal registration) and plots them side by side |
 | `plot_tracked_laser_responses.py` | Laser-train responses (keep / misfire) of the tracked cells, with heart rate, pupil and running |
+| `plot_pooled_laser_responses.py` | The same responses pooled over every session and mouse, with the whole-field signal and the ON / OFF split |
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
 | `isx_viewer.py` | Viewer for processed results: cell map (or field of view) and traces |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
@@ -427,6 +428,88 @@ folder.
 
 ```
 python plot_tracked_laser_responses.py testData --mouse m949 --tracking testData/tracking_auto
+```
+
+**All mice and sessions in one figure** (`plot_pooled_laser_responses.py`)
+
+Three columns of cells over the same window: misfire trains, keep trains, and
+running events, plus a fourth for the whole field where the DF/F movies are
+next to the exports.
+
+* **A** a heatmap with one row per cell and session, mouse by mouse from the
+  top and day by day within a mouse (a thick line between mice, a thin one
+  between days, a blank block where that session has no event of that kind);
+* **B** the mean of the ON, the no-change and the OFF cells, each with SEM,
+  every cell thin behind them;
+* **C** heart rate, pupil and running: each session's own average thin and the
+  average over sessions thick, so a session with many trains does not outweigh
+  the others.
+
+A running event is running rising above `RUN_THRESHOLD` (2 a.u.) after at least
+`RUN_QUIET_S` (2 s) below it. They are taken only from stretches of the
+recording with no laser train within `LASER_PAD_S` (5 s) of the quiet period or
+of the window, so the laser cannot have driven them.
+
+`--first-in-block` keeps only the first misfire and the first keep train of each
+block (a gap over `BLOCK_GAP_S`, 10 s, starts a new block) and writes
+`pooled_laser_responses_first.png`.
+
+The fourth column is the whole-field signal: the mean of the DF/F movie
+**before CNMFe** inside a disc centred on the image, of radius `RING_RADIUS`
+(0.25) x its height. Its heatmap has one row per session for each of the three
+events in turn, and **B** and **C** draw the three over each other in the event
+colours, so it says how much of the cells' response is in the field as a whole.
+The movie is read once per session and cached next to it as
+`<movie>_ring0.25.csv`; that first pass is slow (a frame at a time), later runs
+read the cache. Sessions without a DF/F movie are reported, and with none at
+all the column is left out. `--no-ring` skips it.
+
+Every trace is z-scored to the `Z_BASE` window, -750 to -250 ms before the
+onset: the cells, the pupil and the whole field alike, so eyes, camera
+distances and CNMFe amplitudes can be pooled. The SD is that of the *averaged*
+baseline, which is what an averaged trace has to be judged against: the
+single-trial SD over all the trains at once, divided by the square root of
+their number. Taking it from the five baseline samples of the one averaged
+trace would be the same quantity from far too few samples, and gave z of 15 to
+20. A column with more trains therefore has a smaller SD and so larger z, so
+compare within a column, not between columns. The session averages use
+`nanmean`, so one blink no longer breaks a session's line.
+
+Each cell is then called **ON** when its mean z over `RESP_WIN` (0 to 500 ms)
+is at least `CLASS_SD` (1) SD, **OFF** at or below minus that, and **no change**
+between, judged on that column's own response. The strip at the left of each
+heatmap row gives the class, the counts are printed as the script runs, and a
+cell whose session has no train of that kind is left unclassified.
+
+The cells are those the tracking kept (matched on at least `MIN_DAYS` days)
+that are also accepted on the day; `--with-rejected` adds the ones rejected on
+the day and `--all-cells` takes every cell of the session, tracked or not.
+`--raw` keeps the CNMFe units and only subtracts the baseline, with no
+z-scoring and so no ON / OFF split.
+
+```
+python plot_pooled_laser_responses.py testData --tracking testData/tracking_4days
+```
+
+The heart rate is `60 / interval` from the R peaks, not `hrDS` of the merge:
+`hrDS` averages over a 3 s window (nikMattia), and because trains repeat every
+2 s that window turns the pacing during a keep train into an apparent dip of
+about 20 bpm.
+
+Needs `<mouse>_tracked_cells.csv` and `<mouse>_registration-transform.csv` from
+`track_cells_across_days.py`, and the HEKA / pupil merge in each recording
+folder.
+
+```
+python plot_tracked_laser_responses.py testData --mouse m949 --tracking testData/tracking_auto
+```
+
+Load an `.isxd` file in Python:
+
+```python
+import isxd_numpy as ix
+mov = ix.IsxdMovie("rec.isxd")       # mov.shape, mov.period
+frames = mov.get_frames(0, 100)      # float32 (frames, height, width)
 ```
 
 Load an `.isxd` file in Python:
