@@ -334,6 +334,17 @@ def process(movie, out_dir, P, a):
         src = movie
         if P.spatial_downsample_factor > 1:
             src = os.path.join(work, f"{name}-CNMFE-BIN.isxd")
+            if os.path.exists(src):
+                # left behind by a run that was stopped or crashed, or whose cleanup the
+                # file system refused: IDPS will not write over it, so take it away first
+                log.info("  removing the binned movie of an earlier run")
+                try:
+                    os.remove(src)
+                except OSError as err:
+                    raise RuntimeError(
+                        f"{src} is left over from an earlier run and cannot be removed "
+                        f"({err}). Delete the {os.path.basename(work)} folder by hand, or "
+                        f"close whatever is holding the file, and run again.") from None
             log.info("  binning %dx%d", P.spatial_downsample_factor, P.spatial_downsample_factor)
             isx.preprocess(movie, src, spatial_downsample_factor=P.spatial_downsample_factor,
                            fix_defective_pixels=False)
@@ -394,6 +405,11 @@ def process(movie, out_dir, P, a):
     finally:
         if not a.keep_temp:
             shutil.rmtree(work, ignore_errors=True)
+            if os.path.exists(work):
+                # a network drive or a file still open in IDPS can refuse this; say so,
+                # because the next run has to deal with what is left
+                log.warning("  could not remove %s; it is deleted at the start of the "
+                            "next run of this movie", work)
 
 
 class Dialogs:
