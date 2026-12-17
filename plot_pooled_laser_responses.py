@@ -114,7 +114,10 @@ def ring_trace(folder, radius_frac=RING_RADIUS):
     disc = ((yy - (h - 1) / 2) ** 2 + (xx - (w - 1) / 2) ** 2) <= (radius_frac * h) ** 2
     n = m.timing.num_samples
     v = np.array([float(np.mean(m.get_frame_data(i)[disc])) for i in range(n)])
-    t = np.array([m.timing.get_offsets_since_start()[i].to_usecs() / 1e6 for i in range(n)])
+    # once, not once a frame: get_offsets_since_start rebuilds the whole list each call,
+    # so asking it per frame is quadratic and takes hours on a full movie
+    offs = m.timing.get_offsets_since_start()
+    t = np.array([offs[i].to_usecs() / 1e6 for i in range(n)])
     np.savetxt(cache, np.column_stack([t, v]), delimiter=",", header="t_s,ring_mean",
                comments="", fmt="%.6f")
     print(f"  {os.path.basename(cache)}: {n} frames, disc r = {radius_frac * h:.0f} px "
@@ -455,6 +458,8 @@ def main(argv=None):
         for b in range(1, len(COLUMNS)):
             ax.axhline(b * ns - 0.5, color="k", lw=2.2)
         ax.set_yticks([b * ns + ns / 2 - 0.5 for b in range(len(COLUMNS))])
+        # on the right: on the left they would sit over the previous column's heatmap
+        ax.yaxis.tick_right()
         ax.set_yticklabels(COLUMNS, fontsize=9)
         ax.tick_params(length=0)
         ax.set_xticklabels([])
