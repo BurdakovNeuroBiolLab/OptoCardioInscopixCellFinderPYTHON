@@ -9,10 +9,12 @@ above RUN_THRESHOLD after at least RUN_QUIET_S below it, taken only from stretch
 recording with no laser train within LASER_PAD_S, so the laser cannot drive it.
 --first-in-block takes only the first misfire and the first keep train of each block.
 
-A fourth column, where the DF/F movies are next to the exports, carries the whole-field
+Where the DF/F movies are next to the exports, a second figure carries the whole-field
 signal: the mean of the movie before CNMFe inside a disc centred on the image of radius
-RING_RADIUS x its height. It has one row per session for each of the three events, so it
-says how much of the cells' response is in the field as a whole. --no-ring leaves it out.
+RING_RADIUS x its height. It has the same three columns and the same layout, but a row of
+its A is one session rather than one cell, because there is one whole-field trace per
+session; it says how much of the cells' response is in the field as a whole. --no-ring
+leaves it out, and with it the reading of the movies, which is the slow part.
   A  heatmap, one row per cell and session: the cell's average response to that column's
      trains, baseline subtracted. Rows run mouse by mouse (the first mouse at the top), and
      within a mouse day by day, in cell-number order. A thick line separates mice, a thin
@@ -179,6 +181,146 @@ def cell_rows(D, names, tsec, trains, tt, raw):
     return out
 
 
+def whole_field_figure(plt, GridSpec, R, beh_rows, labels, tms, lims, BEH, unit,
+                       a, tracking):
+    """The whole-field signal on its own, the three events side by side.
+
+    The same layout as the cell figure, but a row of A is one session rather than one
+    cell, because there is one whole-field trace per session and not one per cell.
+    """
+    ns = len(labels)
+    margins, col_w = 2.9, 2.57
+    width = margins + col_w * len(COLUMNS)
+    b_h = 4.5
+    fig = plt.figure(figsize=(width, 6.0 + 0.16 * ns + 1.1 * (b_h - 1.5)))
+    gs = GridSpec(5, len(COLUMNS), figure=fig,
+                  height_ratios=[0.16 * ns + 1.2, b_h, 1.3, 1.1, 1.1],
+                  hspace=0.3, wspace=0.1, left=1.6 / width, right=1 - 1.1 / width,
+                  top=0.90, bottom=0.175)   # room for the four footnotes below
+    # clear of the column titles, which are two lines of their own above the top row
+    fig.suptitle("All mice and sessions: the whole field before CNMFe,\nresponse to the "
+                 + ("first misfire and first keep train of each block" if a.first_in_block
+                    else "laser trains")
+                 + " and to running "
+                 f"({P.PRE_S * 1000:.0f} ms before, {P.TRAIN_S * 1000:.0f} ms train, "
+                 f"{P.POST_S * 1000:.0f} ms after)", fontsize=11, y=0.995,
+                 va="top")
+
+    # its own scale: the whole field is one trace over the image, not a cell, so its
+    # spread has no reason to match the cells'
+    allv = np.concatenate([R[d] for d in COLUMNS])
+    vmax = np.nanpercentile(np.abs(allv), 99) or 1
+    clo, chi = np.nanpercentile(allv, (0.5, 99.5))
+    mid, half = (chi + clo) / 2, 0.8 * (chi - clo or 1) / 2
+    clo, chi = mid - half, mid + half
+
+    im = None
+    for ci, dec in enumerate(COLUMNS):
+        dcol = COLOUR[dec]
+        run = dec == "running"
+
+        def mark(ax):
+            if run:
+                ax.axvline(0, color=dcol, lw=1.6)
+            else:
+                ax.axvspan(0, P.TRAIN_S * 1000, color=dcol, alpha=0.25, lw=0)
+        # A one row per session
+        ax = fig.add_subplot(gs[0, ci])
+        im = ax.imshow(R[dec], aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax,
+                       extent=(tms[0], tms[-1], ns - 0.5, -0.5), interpolation="nearest")
+        ax.axvline(0, color="k", lw=0.8)
+        if not run:
+            ax.axvline(P.TRAIN_S * 1000, color="k", lw=0.8, ls="--")
+        for i, (m, day, _, _) in enumerate(labels):
+            if i and labels[i - 1][0] != m:
+                ax.axhline(i - 0.5, color="k", lw=2.2)
+        ax.set_yticks(range(ns))
+        ax.set_yticklabels([f"{m} {day}" for m, day, _, _ in labels] if ci == 0 else [],
+                           fontsize=8)
+        ax.tick_params(length=0)
+        ax.set_xticklabels([])
+        n_tr = sum(b["n"] for b in beh_rows[dec])
+        ax.set_title(f"{dec}\n({n_tr} {'events' if run else 'trains'} over {ns} sessions)",
+                     fontsize=11,
+                     bbox=dict(facecolor=dcol, alpha=0.35, edgecolor="none"))
+        if ci == 0:
+            ax.set_ylabel("mouse, session")
+            ax.text(-0.17, 1.0, "A", transform=ax.transAxes, fontsize=16, fontweight="bold")
+        # B the average over sessions
+        ax = fig.add_subplot(gs[1, ci])
+        mark(ax)
+        ok = np.isfinite(R[dec][:, 0])
+        for r in R[dec][ok]:
+            ax.plot(tms, r, color="0.85", lw=0.5, alpha=0.6)
+        if ok.any():
+            mean = np.nanmean(R[dec][ok], 0)
+            sem = np.nanstd(R[dec][ok], 0) / np.sqrt(ok.sum())
+            ax.fill_between(tms, mean - sem, mean + sem, color=dcol, alpha=0.25, lw=0)
+            ax.plot(tms, mean, color=dcol, lw=2.2)
+        ax.axhline(0, color="0.6", lw=0.6)
+        ax.set_ylim(clo, chi)
+        ax.set_xlim(tms[0], tms[-1])
+        ax.set_xticklabels([])
+        if ci:
+            ax.set_yticklabels([])
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.tick_params(labelsize=8)
+        ax.text(0.98, 0.97, f"{ok.sum()} sessions", transform=ax.transAxes, ha="right",
+                va="top", fontsize=8)
+        if ci == 0:
+            ax.set_ylabel(f"mean +-SEM\n({unit})", fontsize=9)
+            ax.text(-0.38, 1.02, "B", transform=ax.transAxes, fontsize=16,
+                    fontweight="bold")
+        # C the behaviour of the same sessions, as in the cell figure
+        for key, ylab, row, colr in BEH:
+            ax = fig.add_subplot(gs[row, ci])
+            mark(ax)
+            V = np.array([b[key] for b in beh_rows[dec]])
+            for v in V:
+                ax.plot(tms, v, color=colr, lw=0.6, alpha=0.5)
+            okb = np.isfinite(V[:, 0])
+            if okb.any():
+                ax.plot(tms, np.nanmean(V[okb], 0), color=colr, lw=2.4)
+            ax.set_ylim(*lims[key])
+            ax.set_xlim(tms[0], tms[-1])
+            if ci:
+                ax.set_yticklabels([])
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.tick_params(labelsize=8)
+            if row < 4:
+                ax.set_xticklabels([])
+            else:
+                ax.set_xlabel(f"time from {'running' if run else 'train'} onset (ms)",
+                              fontsize=10)
+            if ci == 0:
+                ax.set_ylabel(ylab, fontsize=9)
+                if row == 2:
+                    ax.text(-0.38, 1.02, "C", transform=ax.transAxes, fontsize=16,
+                            fontweight="bold")
+
+    cax = fig.add_axes([1 - 0.95 / width, 0.62, 0.17 / width, 0.16])
+    fig.colorbar(im, cax=cax).set_label(f"whole field ({unit})", fontsize=9)
+    cax.tick_params(labelsize=8)
+    fig.text(0.5, 0.090, "The mean of the DF/F movie before CNMFe inside a disc centred on "
+             f"the image, of radius {RING_RADIUS:g} x its height;\none row of A per session, "
+             "blank where that session has no movie or no train of that kind.",
+             ha="center", fontsize=9, color="0.3")
+    fig.text(0.5, 0.062, f"In SD of the averaged {Z_BASE[0] * 1000:.0f} to "
+             f"{Z_BASE[1] * 1000:.0f} ms baseline (single-trial SD / sqrt(trains)), so z "
+             "is larger in a column with more trains: compare within a column.",
+             ha="center", fontsize=9, color="0.3")
+    fig.text(0.5, 0.034, "The scale is the whole field's own, not the cells': one trace "
+             "over the image has no reason to spread like a cell.", ha="center",
+             fontsize=9, color="0.3")
+    fig.text(0.5, 0.008, "C: one line per session, the average over sessions thick.",
+             ha="center", fontsize=9, color="0.3")
+    out = a.out_ring or os.path.join(
+        tracking, "pooled_whole_field%s.png" % ("_first" if a.first_in_block else ""))
+    fig.savefig(out, dpi=130)
+    plt.close(fig)
+    print("saved", out)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -191,8 +333,10 @@ def main(argv=None):
     p.add_argument("--all-cells", action="store_true",
                    help="every cell of the session, tracked or not")
     p.add_argument("--raw", action="store_true", help="CNMFe units, not the cell's own noise")
+    p.add_argument("--out-ring", help="output png of the whole-field figure "
+                                      "(default: <tracking>/pooled_whole_field.png)")
     p.add_argument("--no-ring", action="store_true",
-                   help="leave out the whole-field column (do not read the DF/F movies)")
+                   help="leave out the whole-field figure (do not read the DF/F movies)")
     p.add_argument("--first-in-block", action="store_true",
                    help="only the first misfire and the first keep train of each block")
     p.add_argument("--mouse", action="append", help="only this mouse (repeat for more)")
@@ -288,11 +432,10 @@ def main(argv=None):
         p.error("nothing to plot")
     M = {d: np.array(rows[d]) for d in COLUMNS}
     R = {d: np.array(ring[d]) for d in COLUMNS}
-    has_ring = bool(len(labels)) and np.isfinite(R["misfire"]).any() \
-        or np.isfinite(R["keep"]).any() or np.isfinite(R["running"]).any()
+    has_ring = any(np.isfinite(R[d]).any() for d in COLUMNS)
     if no_ring:
         print("no DF/F movie, no whole-field signal: " + ", ".join(no_ring))
-    ncol = len(COLUMNS) + (1 if has_ring else 0)
+    ncol = len(COLUMNS)
     nrow = M["misfire"].shape[0]
     print(f"{nrow} cell x session rows from {len(labels)} sessions of {len(mice)} mice")
 
@@ -445,71 +588,12 @@ def main(argv=None):
                 if row == 2:
                     ax.text(-0.38, 1.02, "C", transform=ax.transAxes, fontsize=16,
                             fontweight="bold")
-    if has_ring:
-        ci = len(COLUMNS)
-        ns = len(labels)
-        W = np.vstack([R[d] for d in COLUMNS])        # one block of sessions per event
-        # A: the whole-field signal, the three events stacked
-        ax = fig.add_subplot(gs[0, ci])
-        ax.imshow(W, aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax,
-                  extent=(tms[0], tms[-1], len(W) - 0.5, -0.5), interpolation="nearest")
-        ax.axvline(0, color="k", lw=0.8)
-        ax.axvline(P.TRAIN_S * 1000, color="k", lw=0.8, ls="--")
-        for b in range(1, len(COLUMNS)):
-            ax.axhline(b * ns - 0.5, color="k", lw=2.2)
-        ax.set_yticks([b * ns + ns / 2 - 0.5 for b in range(len(COLUMNS))])
-        # on the right: on the left they would sit over the previous column's heatmap
-        ax.yaxis.tick_right()
-        ax.set_yticklabels(COLUMNS, fontsize=9)
-        ax.tick_params(length=0)
-        ax.set_xticklabels([])
-        ax.set_title(f"whole field\n(disc r = {RING_RADIUS:g} x height, {ns} sessions)",
-                     fontsize=11, bbox=dict(facecolor="0.8", alpha=0.5, edgecolor="none"))
-        # B: its average per event
-        ax = fig.add_subplot(gs[1, ci])
-        for d in COLUMNS:
-            ok = np.isfinite(R[d][:, 0])
-            if ok.any():
-                ax.plot(tms, np.nanmean(R[d][ok], 0), color=COLOUR[d], lw=2.2, label=d)
-        ax.axvline(0, color="0.4", lw=0.8)
-        ax.axhline(0, color="0.6", lw=0.6)
-        ax.set_ylim(clo, chi)
-        ax.set_xlim(tms[0], tms[-1])
-        ax.set_xticklabels([])
-        ax.set_yticklabels([])
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.tick_params(labelsize=8)
-        ax.legend(fontsize=8, frameon=False, loc="upper left")
-        # C: the behaviour of the same sessions, the three events over each other
-        for key, ylab, row, _ in BEH:
-            ax = fig.add_subplot(gs[row, ci])
-            for d in COLUMNS:
-                V = np.array([b[key] for b in beh_rows[d]])
-                ok = np.isfinite(V[:, 0])
-                if ok.any():
-                    ax.plot(tms, np.nanmean(V[ok], 0), color=COLOUR[d], lw=2.0)
-            ax.axvline(0, color="0.4", lw=0.8)
-            ax.set_ylim(*lims[key])
-            ax.set_xlim(tms[0], tms[-1])
-            ax.set_yticklabels([])
-            ax.spines[["top", "right"]].set_visible(False)
-            ax.tick_params(labelsize=8)
-            if row < 4:
-                ax.set_xticklabels([])
-            else:
-                ax.set_xlabel("time from onset (ms)", fontsize=10)
-
     cax = fig.add_axes([1 - 0.95 / width, 0.62, 0.17 / width, 0.16])
     fig.colorbar(im, cax=cax).set_label(f"response ({unit}, baseline subtracted)", fontsize=9)
     cax.tick_params(labelsize=8)
     fig.text(0.5, 0.029, "Rows of A: one cell of one session, mice top to bottom (thick line) "
              "and days within a mouse (thin line); a blank block is a session with no train "
              "of that kind.", ha="center", fontsize=9, color="0.3")
-    if has_ring:
-        fig.text(0.5, 0.074, f"Whole field: the mean of the DF/F movie before CNMFe inside a "
-                 f"disc centred on the image, of radius {RING_RADIUS:g} x its height; one "
-                 "row per session, the three events stacked.", ha="center", fontsize=9,
-                 color="0.3")
     fig.text(0.5, 0.104, f"Cells and pupil are in SD of the averaged {Z_BASE[0] * 1000:.0f} "
              f"to {Z_BASE[1] * 1000:.0f} ms baseline (single-trial SD / sqrt(trains)), so z "
              "is larger in a column with more trains: compare within a column.",
@@ -531,6 +615,10 @@ def main(argv=None):
     fig.savefig(out, dpi=130)
     plt.close(fig)
     print("saved", out)
+
+    if has_ring:
+        whole_field_figure(plt, GridSpec, R, beh_rows, labels, tms, lims, BEH, unit,
+                           a, tracking)
 
 
 if __name__ == "__main__":

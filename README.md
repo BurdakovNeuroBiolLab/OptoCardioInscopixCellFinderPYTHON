@@ -435,8 +435,9 @@ python plot_tracked_laser_responses.py testData --mouse m949 --tracking testData
 **All mice and sessions in one figure** (`plot_pooled_laser_responses.py`)
 
 Three columns of cells over the same window: misfire trains, keep trains, and
-running events, plus a fourth for the whole field where the DF/F movies are
-next to the exports.
+running events. Where the DF/F movies are next to the exports, a second figure,
+`pooled_whole_field.png`, gives the whole-field signal in the same three
+columns.
 
 * **A** a heatmap with one row per cell and session, mouse by mouse from the
   top and day by day within a mouse (a thick line between mice, a thin one
@@ -454,17 +455,22 @@ of the window, so the laser cannot have driven them.
 
 `--first-in-block` keeps only the first misfire and the first keep train of each
 block (a gap over `BLOCK_GAP_S`, 10 s, starts a new block) and writes
-`pooled_laser_responses_first.png`.
+`pooled_laser_responses_first.png` and `pooled_whole_field_first.png`.
 
-The fourth column is the whole-field signal: the mean of the DF/F movie
-**before CNMFe** inside a disc centred on the image, of radius `RING_RADIUS`
-(0.25) x its height. Its heatmap has one row per session for each of the three
-events in turn, and **B** and **C** draw the three over each other in the event
-colours, so it says how much of the cells' response is in the field as a whole.
+The whole-field figure is the mean of the DF/F movie **before CNMFe** inside a
+disc centred on the image, of radius `RING_RADIUS` (0.25) x its height, so it
+says how much of the cells' response is in the field as a whole. Its layout is
+the cell figure's, with the same three columns, except that a row of **A** is
+one session and not one cell, because there is one whole-field trace per
+session. Its colour scale and its **B** limits are its own: one trace over the
+whole image has no reason to spread like a cell, and sharing the cells' scale
+would flatten it.
+
 The movie is read once per session and cached next to it as
 `<movie>_ring0.25.csv`; that first pass is slow (a frame at a time), later runs
 read the cache. Sessions without a DF/F movie are reported, and with none at
-all the column is left out. `--no-ring` skips it.
+all the second figure is not drawn. `--no-ring` skips it, and with it the
+reading of the movies, which is the slow part of a run.
 
 Every trace is z-scored to the `Z_BASE` window, -750 to -250 ms before the
 onset: the cells, the pupil and the whole field alike, so eyes, camera
