@@ -25,6 +25,8 @@ All files are in this folder and must stay together.
 | `track_cells_across_days.py` | Tracks each mouse's CNMFe cells across days (IDPS longitudinal registration) and plots them side by side |
 | `plot_tracked_laser_responses.py` | Laser-train responses (keep / misfire) of the tracked cells, with heart rate, pupil and running |
 | `plot_pooled_laser_responses.py` | The same responses pooled over every session and mouse, with the whole-field signal and the ON / OFF split |
+| `plot_continuous_laser.py` | ECG and heart rate through long continuous laser trains, from the HEKA file alone |
+| `classify_pulses.py` | Every individual laser pulse scored keep / misfire / reject |
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
 | `isx_viewer.py` | Viewer for processed results: cell map (or field of view) and traces |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
@@ -496,21 +498,58 @@ The heart rate is `60 / interval` from the R peaks, not `hrDS` of the merge:
 2 s that window turns the pacing during a keep train into an apparent dip of
 about 20 bpm.
 
-Needs `<mouse>_tracked_cells.csv` and `<mouse>_registration-transform.csv` from
-`track_cells_across_days.py`, and the HEKA / pupil merge in each recording
-folder.
+**Long continuous laser trains** (`plot_continuous_laser.py`)
+
+For a protocol whose laser runs for tens of seconds at a time rather than in
+500 ms bursts. It finds every block, detects the R peaks the way the merge does
+(`nikMattia`), and draws per block the ECG over the window, the first 2 s close
+up with the pulses marked, and the beat-by-beat heart rate; underneath, every
+block and their mean.
+
+The laser adds its own artefact to the ECG, which costs and invents R peaks,
+and every invented one shortens an interval and so raises the rate. Intervals
+failing the merge's own plausibility test (`flag_bad_ibi`) are therefore drawn
+in grey, left out of every number quoted, and their share is printed per block:
+**when it rises inside the train, read the median, not the mean**. A train that
+looks faster only because 10% of its intervals were rejected has not sped up.
+
+It needs the HEKA `.mat` and nothing else: no merge, no cell traces.
 
 ```
-python plot_tracked_laser_responses.py testData --mouse m949 --tracking testData/tracking_auto
+python plot_continuous_laser.py testData/expt2_Opto14Hz_30s/m949
 ```
 
-Load an `.isxd` file in Python:
+**Every pulse scored** (`classify_pulses.py`)
 
-```python
-import isxd_numpy as ix
-mov = ix.IsxdMovie("rec.isxd")       # mov.shape, mov.period
-frames = mov.get_frames(0, 100)      # float32 (frames, height, width)
+The burst model labels a whole train of 8 pulses. This applies the same test to
+each pulse on its own, so a train that captures only part way through is not
+scored as one thing. On the median high-passed ECG (the ECG minus a 200 ms
+moving median), the segment of one pulse period after each pulse is
+
+* **reject** when the raw segment is clipped or flat past the model's
+  thresholds, or the burst has no usable pre/post baseline;
+* **keep** when its correlation with the median of the burst's other segments
+  is over `CAP_CORR` (0.6) and its peak-to-peak is over `CAP_AMP` (1.2) x the
+  baseline - the rule behind "captured N/8 pulses" in the merge;
+* **misfire** otherwise: scorable, and it did not capture.
+
+Bursts are pulses closer together than `BURST_GAP_S`; runs are bursts more than
+`RUN_GAP_S` apart, which has to be well above the interval at which bursts
+repeat. The figure gives, per mouse, every burst over the recording, the shares
+per run, and the keep rate against the pulse's place in its burst; a CSV carries
+every pulse with its amplitude ratio and template correlation. Where the GRIN
+sync is missing the whole recording is used instead of the cropped part, and
+that is reported.
+
 ```
+python classify_pulses.py testData/expt3_Opto15Hz_Intermittent_5mins
+```
+
+A caveat on the absolute rates: when the pulse period is close to the RR
+interval, a beat lands in the scored window often enough by chance that the keep
+rate carries a large chance component. The gradient over the pulse's place in
+the burst, and changes between runs, are the sounder comparisons, since chance
+is the same on both sides of them.
 
 Load an `.isxd` file in Python:
 
