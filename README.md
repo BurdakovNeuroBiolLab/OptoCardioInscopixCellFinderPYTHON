@@ -499,6 +499,12 @@ z-scoring and so no ON / OFF split.
 python plot_pooled_laser_responses.py testData --tracking testData/tracking_4days
 ```
 
+Left out, the experiment folder is asked for in a folder picker, as in
+`track_cells_across_days.py`. This script needs two folders and not one, so the
+picker asks twice: the experiment folder, then the folder holding
+`<mouse>_tracked_cells.csv`; cancelling the second uses the experiment folder
+itself, and cancelling the first does nothing and stops.
+
 The heart rate is `60 / interval` from the R peaks, not `hrDS` of the merge:
 `hrDS` averages over a 3 s window (nikMattia), and because trains repeat every
 2 s that window turns the pacing during a keep train into an apparent dip of

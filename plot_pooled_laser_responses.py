@@ -324,7 +324,9 @@ def whole_field_figure(plt, GridSpec, R, beh_rows, labels, tms, lims, BEH, unit,
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[1],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("root", help="experiment folder (day folders with mouse folders)")
+    p.add_argument("root", nargs="?",
+                   help="experiment folder (day folders with mouse folders); left out, a "
+                        "folder picker opens")
     p.add_argument("--tracking", help="output folder of track_cells_across_days.py "
                                       "(default: root)")
     p.add_argument("-o", "--out", help="output png (default: <tracking>/pooled_laser_responses.png)")
@@ -341,6 +343,24 @@ def main(argv=None):
                    help="only the first misfire and the first keep train of each block")
     p.add_argument("--mouse", action="append", help="only this mouse (repeat for more)")
     a = p.parse_args(argv)
+    if not a.root:
+        # two folders are needed, not one, so the picker asks twice; cancelling the second
+        # keeps the default, the tracking CSVs beside the day folders
+        import isx_cnmfe_dff as cnmfe
+        ui = cnmfe.Dialogs()
+        try:
+            a.root = ui.filedialog.askdirectory(
+                parent=ui.root, mustexist=True,
+                title="Experiment folder (the day folders with the mouse folders in them)")
+            if not a.root:
+                return
+            if not a.tracking:
+                a.tracking = ui.filedialog.askdirectory(
+                    parent=ui.root, mustexist=True, initialdir=a.root,
+                    title="Folder of <mouse>_tracked_cells.csv "
+                          "(Cancel: the experiment folder itself)")
+        finally:
+            ui.root.destroy()
     tracking = a.tracking or a.root
 
     import matplotlib
